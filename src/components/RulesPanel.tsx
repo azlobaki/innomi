@@ -2,12 +2,16 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { useT } from "@/i18n/LocaleContext";
+import type { RuleIssue } from "@/lib/restore";
 import type { Rule, Template } from "@/lib/types";
+import type { Direction } from "./ModeBar";
 import { BUTTON, BUTTON_DANGER, FIELD, LABEL } from "./ui";
 
 type Props = {
   rules: Rule[];
   counts: Record<string, number>;
+  issues: Record<string, RuleIssue[]>;
+  direction: Direction;
   templates: Template[];
   selectedTemplateId: string;
   templateName: string;
@@ -20,14 +24,26 @@ type Props = {
   onAddRule: () => string;
   onRemoveRule: (id: string) => void;
   onClearRules: () => void;
+  /** Fills the rule's replacement with the next free numbered marker. */
+  onGenerateMarker: (id: string) => void;
 };
 
 const ICON_BUTTON =
   "h-7 w-7 shrink-0 border text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink";
+const TOGGLE_ON = "border-ink bg-ink text-paper";
+const TOGGLE_OFF = "border-hairline bg-field text-faint hover:border-ink hover:text-ink";
+
+/** Which issues matter in each direction: a deletion only hurts on the way back. */
+const SHOWN: Record<Direction, RuleIssue["kind"][]> = {
+  anonymize: ["sharedMarker", "markerInSource", "shadowed"],
+  restore: ["deletion", "sharedMarker"],
+};
 
 export default function RulesPanel({
   rules,
   counts,
+  issues,
+  direction,
   templates,
   selectedTemplateId,
   templateName,
@@ -39,6 +55,7 @@ export default function RulesPanel({
   onAddRule,
   onRemoveRule,
   onClearRules,
+  onGenerateMarker,
 }: Props) {
   const t = useT();
   const listRef = useRef<HTMLUListElement>(null);
@@ -53,6 +70,19 @@ export default function RulesPanel({
     [templates, trimmedName],
   );
   const activeRules = rules.filter((rule) => rule.find.length > 0).length;
+
+  function describeIssue(issue: RuleIssue): string {
+    switch (issue.kind) {
+      case "deletion":
+        return t.rules.issue.deletion;
+      case "sharedMarker":
+        return t.rules.issue.sharedMarker(issue.with);
+      case "markerInSource":
+        return t.rules.issue.markerInSource(issue.count);
+      case "shadowed":
+        return t.rules.issue.shadowed(issue.by);
+    }
+  }
 
   function focusInput(target: { id: string; field: "find" | "replace" }) {
     const input = listRef.current?.querySelector<HTMLInputElement>(
@@ -163,6 +193,9 @@ export default function RulesPanel({
         >
           {rules.map((rule, index) => {
             const hits = counts[rule.id] ?? 0;
+            const shown = (issues[rule.id] ?? []).filter((issue) =>
+              SHOWN[direction].includes(issue.kind),
+            );
             const next = rules[index + 1];
             return (
               <li
@@ -201,14 +234,36 @@ export default function RulesPanel({
                     onClick={() =>
                       onRuleChange(rule.id, { caseSensitive: !rule.caseSensitive })
                     }
-                    className={`${ICON_BUTTON} ${
-                      rule.caseSensitive
-                        ? "border-ink bg-ink text-paper"
-                        : "border-hairline bg-field text-faint hover:border-ink hover:text-ink"
-                    }`}
+                    className={`${ICON_BUTTON} ${rule.caseSensitive ? TOGGLE_ON : TOGGLE_OFF}`}
                   >
                     Aa
                     <span className="sr-only">{t.rules.matchCase}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={rule.ignoreAccents}
+                    data-toggle="accents"
+                    title={rule.ignoreAccents ? t.rules.accentsOn : t.rules.accentsOff}
+                    onClick={() =>
+                      onRuleChange(rule.id, { ignoreAccents: !rule.ignoreAccents })
+                    }
+                    className={`${ICON_BUTTON} ${rule.ignoreAccents ? TOGGLE_ON : TOGGLE_OFF}`}
+                  >
+                    é
+                    <span className="sr-only">{t.rules.ignoreAccents}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={rule.wholeWord}
+                    data-toggle="word"
+                    title={rule.wholeWord ? t.rules.wordOn : t.rules.wordOff}
+                    onClick={() => onRuleChange(rule.id, { wholeWord: !rule.wholeWord })}
+                    className={`${ICON_BUTTON} ${rule.wholeWord ? TOGGLE_ON : TOGGLE_OFF}`}
+                  >
+                    <span aria-hidden className="underline decoration-1 underline-offset-2">
+                      ab
+                    </span>
+                    <span className="sr-only">{t.rules.matchWord}</span>
                   </button>
                   <button
                     type="button"
@@ -245,6 +300,16 @@ export default function RulesPanel({
                       else handleAdd();
                     }}
                   />
+                  <button
+                    type="button"
+                    data-marker={rule.id}
+                    onClick={() => onGenerateMarker(rule.id)}
+                    title={t.rules.marker}
+                    aria-label={t.rules.marker}
+                    className={`${ICON_BUTTON} ${TOGGLE_OFF} font-mono`}
+                  >
+                    #
+                  </button>
                   <span
                     className={`w-[3.75rem] shrink-0 text-right font-mono text-xs tabular-nums ${
                       hits > 0 ? "text-ink" : "text-faint"
@@ -254,6 +319,13 @@ export default function RulesPanel({
                     {rule.find ? `×${hits}` : ""}
                   </span>
                 </div>
+                {shown.length > 0 && (
+                  <ul className="mt-1 pl-7 text-[11px] leading-snug text-cut" data-issues={rule.id}>
+                    {shown.map((issue) => (
+                      <li key={issue.kind}>{describeIssue(issue)}</li>
+                    ))}
+                  </ul>
+                )}
               </li>
             );
           })}

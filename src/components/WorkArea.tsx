@@ -3,11 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useT } from "@/i18n/LocaleContext";
 import Highlight, { MAX_PIECES, TEXT_LAYER_CLASS } from "./Highlight";
+import type { Direction } from "./ModeBar";
 import { BUTTON, BUTTON_PRIMARY, LABEL } from "./ui";
 import type { Piece } from "@/lib/anonymize";
 import type { Rule } from "@/lib/types";
 
 type Props = {
+  direction: Direction;
   input: string;
   output: string;
   /** Null while the displayed result no longer matches the text on screen. */
@@ -30,6 +32,7 @@ const headerClass =
   "flex min-h-10 items-center justify-between gap-2 border-b border-hairline bg-paper px-3 py-1.5";
 
 export default function WorkArea({
+  direction,
   input,
   output,
   sourcePieces,
@@ -95,12 +98,13 @@ export default function WorkArea({
     }
   }
 
+  const restoring = direction === "restore";
   let status = "";
   if (live) status = t.statusLive;
   else if (stale) status = t.statusStale;
 
   return (
-    <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Sticks to the top of the window on narrow screens, where the page scrolls. */}
       <div
         id="actions"
@@ -133,7 +137,7 @@ export default function WorkArea({
           {status}
         </p>
         <p className="ml-auto font-mono text-xs tabular-nums text-muted">
-          {t.replacements(total)}
+          {restoring ? t.restorations(total) : t.replacements(total)}
         </p>
       </div>
 
@@ -141,7 +145,7 @@ export default function WorkArea({
         <section className={panelClass} aria-labelledby="original-label">
           <div className={headerClass}>
             <h2 id="original-label" className={LABEL}>
-              {t.original}
+              {restoring ? t.restoreInput : t.original}
             </h2>
             <div className="flex items-center gap-1">
               <span className="mr-1 font-mono text-[11px] tabular-nums text-faint">
@@ -184,7 +188,7 @@ export default function WorkArea({
               aria-labelledby="original-label"
               className={`${TEXT_LAYER_CLASS} relative block h-full w-full resize-none bg-transparent text-ink placeholder:text-faint focus:outline-none`}
               spellCheck={false}
-              placeholder={t.inputPlaceholder}
+              placeholder={restoring ? t.restoreInputPlaceholder : t.inputPlaceholder}
               value={input}
               onChange={(event) => onInputChange(event.target.value)}
               onScroll={(event) => {
@@ -199,7 +203,7 @@ export default function WorkArea({
         <section className={panelClass} aria-labelledby="output-label">
           <div className={headerClass}>
             <h2 id="output-label" className={LABEL}>
-              {t.anonymized}
+              {restoring ? t.restored : t.anonymized}
               {highlightingOff && (
                 <span className="ml-2 normal-case tracking-normal text-faint">
                   {t.highlightingOff}
@@ -222,7 +226,7 @@ export default function WorkArea({
           >
             {outputPieces.length === 0 ? (
               <span className="text-faint">
-                {t.outputPlaceholder}
+                {restoring ? t.restoredPlaceholder : t.outputPlaceholder}
               </span>
             ) : outputHighlights ? (
               <Highlight
@@ -236,6 +240,6 @@ export default function WorkArea({
           </div>
         </section>
       </div>
-    </main>
+    </div>
   );
 }

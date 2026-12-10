@@ -86,8 +86,10 @@ export default function LegalNotice() {
             <p className={PARAGRAPH}>
               <strong>Textes traités.</strong> Le remplacement a lieu entièrement dans votre navigateur. Le texte que
               vous collez et son résultat ne sont envoyés à aucun serveur et ne sont pas conservés : ils disparaissent
-              au rechargement ou à la fermeture de la page. Une politique de sécurité du contenu interdit au navigateur
-              toute connexion réseau depuis la page.
+              au rechargement ou à la fermeture de la page. Il en va de même des fichiers que vous ouvrez (Word, Excel,
+              CSV, texte) : ils sont lus et réécrits en mémoire, dans la page, puis remis à votre navigateur sous
+              forme de téléchargement ; ils ne sont jamais envoyés. Une politique de sécurité du contenu interdit au
+              navigateur toute connexion réseau depuis la page.
             </p>
             <p className={PARAGRAPH}>
               <strong>Stockage local.</strong> Deux clés peuvent exister dans le stockage local de votre navigateur, et
@@ -189,8 +191,10 @@ export default function LegalNotice() {
             </h2>
             <p className={PARAGRAPH}>
               <strong>Texts processed.</strong> The replacement takes place entirely in your browser. The text you paste
-              and its result are sent to no server and are not kept: they disappear when the page is reloaded or closed. A
-              content security policy forbids the browser any network connection from the page.
+              and its result are sent to no server and are not kept: they disappear when the page is reloaded or closed.
+              The same goes for the files you open (Word, Excel, CSV, text): they are read and rewritten in memory, inside
+              the page, then handed back to your browser as a download; they are never uploaded. A content security policy
+              forbids the browser any network connection from the page.
             </p>
             <p className={PARAGRAPH}>
               <strong>Local storage.</strong> Two keys may exist in your browser&apos;s local storage, and nowhere else.{" "}

@@ -6,11 +6,19 @@ import { anonymize } from "./anonymize.ts";
 import type { Rule } from "./types.ts";
 
 let seq = 0;
-const rule = (find: string, replace = "", caseSensitive = false): Rule => ({
+const rule = (
+  find: string,
+  replace = "",
+  caseSensitive = false,
+  options: Partial<Rule> = {},
+): Rule => ({
   id: `r${++seq}`,
   find,
   replace,
   caseSensitive,
+  wholeWord: false,
+  ignoreAccents: false,
+  ...options,
 });
 
 test("replaces matches and deletes when the replacement is empty", () => {
@@ -134,4 +142,46 @@ test("handles a large paste in reasonable time", () => {
   const elapsed = performance.now() - started;
   assert.equal(result.total, 40_000);
   assert.ok(elapsed < 2000, `too slow: ${elapsed.toFixed(0)} ms`);
+});
+
+test("whole-word rules leave longer words alone", () => {
+  const paul = rule("Paul", "P1", false, { wholeWord: true });
+  const result = anonymize("Paul, Paulette et paul_2 voient PAUL.", [paul]);
+  assert.equal(result.output, "P1, Paulette et paul_2 voient P1.");
+  assert.equal(result.counts[paul.id], 2);
+});
+
+test("whole-word rules only check the sides that are letters", () => {
+  const domain = rule("@acme.com", "@x.test", false, { wholeWord: true });
+  const result = anonymize("alice@acme.com et bob@acme.community", [domain]);
+  assert.equal(result.output, "alice@x.test et bob@acme.community");
+});
+
+test("whole-word boundaries understand accented letters", () => {
+  const result = anonymize("Rene René Renée", [rule("Ren", "X", false, { wholeWord: true })]);
+  assert.equal(result.output, "Rene René Renée");
+  const exact = anonymize("René et Renée", [rule("René", "X", false, { wholeWord: true })]);
+  assert.equal(exact.output, "X et Renée");
+});
+
+test("accent-insensitive rules find every spelling", () => {
+  const helene = rule("Hélène", "P1", false, { ignoreAccents: true });
+  const result = anonymize("Hélène, Helene, HELENE, HÉLÈNE", [helene]);
+  assert.equal(result.output, "P1, P1, P1, P1");
+  const strict = anonymize("Hélène, Helene", [rule("Hélène", "P1")]);
+  assert.equal(strict.output, "P1, Helene");
+});
+
+test("accent folding keeps offsets on characters it cannot fold", () => {
+  const result = anonymize("œuvre de Zoë, İstanbul, Zoe", [
+    rule("zoe", "Z", false, { ignoreAccents: true }),
+  ]);
+  assert.equal(result.output, "œuvre de Z, İstanbul, Z");
+});
+
+test("accent-insensitive and case-sensitive together", () => {
+  const result = anonymize("Élise ELISE élise", [
+    rule("Elise", "E", true, { ignoreAccents: true }),
+  ]);
+  assert.equal(result.output, "E ELISE élise");
 });

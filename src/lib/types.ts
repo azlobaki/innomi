@@ -7,6 +7,10 @@ export type Rule = {
   find: string;
   replace: string;
   caseSensitive: boolean;
+  /** Only matches a whole word: "Paul" leaves "Paulette" alone. */
+  wholeWord: boolean;
+  /** Matches with or without accents: "Hélène" also finds "Helene". */
+  ignoreAccents: boolean;
 };
 
 /** A named, reusable set of rules. This is the only thing Innomi persists. */
@@ -25,7 +29,14 @@ export function newId(): string {
 }
 
 export function emptyRule(): Rule {
-  return { id: newId(), find: "", replace: "", caseSensitive: false };
+  return {
+    id: newId(),
+    find: "",
+    replace: "",
+    caseSensitive: false,
+    wholeWord: false,
+    ignoreAccents: false,
+  };
 }
 
 /**
@@ -61,6 +72,8 @@ function parseRules(value: unknown): Rule[] {
       find: r.find,
       replace: typeof r.replace === "string" ? r.replace : "",
       caseSensitive: r.caseSensitive === true,
+      wholeWord: r.wholeWord === true,
+      ignoreAccents: r.ignoreAccents === true,
     });
   }
   return rules;
