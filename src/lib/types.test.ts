@@ -8,7 +8,16 @@ test("keeps well-formed templates as they were saved", () => {
       id: "t1",
       name: "HR data",
       updatedAt: 42,
-      rules: [{ id: "r1", find: "Alice", replace: "PERSON_1", caseSensitive: true }],
+      rules: [
+        {
+          id: "r1",
+          find: "Alice",
+          replace: "PERSON_1",
+          caseSensitive: true,
+          wholeWord: true,
+          ignoreAccents: false,
+        },
+      ],
     },
   ];
   assert.deepEqual(parseTemplates(saved), saved);
@@ -36,6 +45,8 @@ test("fills in missing fields instead of failing", () => {
   assert.equal(template.rules.length, 1);
   assert.equal(template.rules[0].replace, "");
   assert.equal(template.rules[0].caseSensitive, false);
+  assert.equal(template.rules[0].wholeWord, false);
+  assert.equal(template.rules[0].ignoreAccents, false);
 });
 
 test("drops rules whose search text is not a string", () => {
