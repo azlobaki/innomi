@@ -1,20 +1,26 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
+import DocumentArea from "@/components/DocumentArea";
 import Footer from "@/components/Footer";
 import LocaleSwitch from "@/components/LocaleSwitch";
+import ModeBar, { type Direction, type View } from "@/components/ModeBar";
 import RulesPanel from "@/components/RulesPanel";
 import { HEADER, LABEL, WORDMARK } from "@/components/ui";
 import WorkArea from "@/components/WorkArea";
+import { useDocument } from "@/hooks/useDocument";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { useSettings } from "@/hooks/useSettings";
 import { LocaleProvider } from "@/i18n/LocaleContext";
 import { messages } from "@/i18n/messages";
 import { EMPTY_RESULT, anonymize, type AnonymizeResult } from "@/lib/anonymize";
+import { NO_CLEANING } from "@/lib/documents/common";
+import { dominantForms, invertRules, nextMarker, ruleIssues } from "@/lib/restore";
 import { STORAGE_KEY, emptyRule, newId, parseTemplates } from "@/lib/types";
 import type { Rule, Template } from "@/lib/types";
 
 type Applied = { result: AnonymizeResult; input: string; rules: Rule[] };
+type PerDirection<T> = Record<Direction, T>;
 
 export default function Home() {
   const { locale, setLocale } = useSettings();
@@ -29,31 +35,74 @@ export default function Home() {
   const [templateName, setTemplateName] = useState("");
 
   const [rules, setRules] = useState<Rule[]>(() => [emptyRule(), emptyRule()]);
-  const [input, setInput] = useState("");
+  const [view, setView] = useState<View>("text");
+  const [direction, setDirection] = useState<Direction>("anonymize");
+  // The text to anonymize and the reply to restore are kept apart, so going
+  // back and forth between the two never loses either.
+  const [inputs, setInputs] = useState<PerDirection<string>>({ anonymize: "", restore: "" });
   const [live, setLive] = useState(false);
-  const [applied, setApplied] = useState<Applied | null>(null);
+  const [applied, setApplied] = useState<PerDirection<Applied | null>>({
+    anonymize: null,
+    restore: null,
+  });
+  const doc = useDocument();
+
+  // A case-insensitive rule "alice" that met "Alice" restores "Alice".
+  const lastSourcePieces = applied.anonymize?.result.sourcePieces;
+  const forms = useMemo(() => dominantForms(lastSourcePieces ?? []), [lastSourcePieces]);
+  const restoreRules = useMemo(() => invertRules(rules, forms), [rules, forms]);
+  const activeRules = direction === "restore" ? restoreRules : rules;
+  const input = inputs[direction];
 
   const liveResult = useMemo(
-    () => (live ? anonymize(input, rules) : null),
-    [live, input, rules],
+    () => (live ? anonymize(input, activeRules) : null),
+    [live, input, activeRules],
   );
-  const result = live ? (liveResult ?? EMPTY_RESULT) : (applied?.result ?? EMPTY_RESULT);
-  // Only worth flagging once there is actually something to anonymise.
+  const current = applied[direction];
+  const result = live ? (liveResult ?? EMPTY_RESULT) : (current?.result ?? EMPTY_RESULT);
+  // Only worth flagging once there is actually something to process.
   const stale =
     input.length > 0 &&
-    (!applied || applied.input !== input || applied.rules !== rules);
+    (!current || current.input !== input || current.rules !== activeRules);
   // Source highlights are offsets into the text the result was computed from.
   // Once that text has moved on, they would point at the wrong words.
   const sourcePieces = live || !stale ? result.sourcePieces : null;
 
-  const rulesById = useMemo(
-    () => Object.fromEntries(rules.map((rule) => [rule.id, rule])),
-    [rules],
+  const docCleaning = direction === "restore" ? NO_CLEANING : doc.options;
+  const docStale =
+    !doc.processed ||
+    doc.processed.file !== doc.file ||
+    doc.processed.rules !== activeRules ||
+    doc.processed.options !== docCleaning;
+  const counts =
+    view === "document" ? (docStale ? {} : (doc.processed?.result.counts ?? {})) : result.counts;
+
+  // Typing in a big text should not wait for the marker checks.
+  const deferredSource = useDeferredValue(inputs.anonymize);
+  const issues = useMemo(
+    () => ruleIssues(rules, view === "text" ? deferredSource : ""),
+    [rules, deferredSource, view],
   );
 
+  const rulesById = useMemo(
+    () => Object.fromEntries(activeRules.map((rule) => [rule.id, rule])),
+    [activeRules],
+  );
+
+  const handleApplyDocument = useCallback(() => {
+    void doc.process(activeRules, docCleaning, messages[locale].docs.placeholders);
+  }, [doc, activeRules, docCleaning, locale]);
+
   const handleApply = useCallback(() => {
-    setApplied({ result: anonymize(input, rules), input, rules });
-  }, [input, rules]);
+    if (view === "document") {
+      handleApplyDocument();
+      return;
+    }
+    setApplied((previous) => ({
+      ...previous,
+      [direction]: { result: anonymize(input, activeRules), input, rules: activeRules },
+    }));
+  }, [view, direction, input, activeRules, handleApplyDocument]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -66,10 +115,56 @@ export default function Home() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleApply]);
 
+  // A file dropped anywhere opens in the document view, instead of the browser
+  // navigating away to display it.
+  const openDocument = doc.open;
+  useEffect(() => {
+    function onDragOver(event: DragEvent) {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    }
+    function onDrop(event: DragEvent) {
+      const file = event.dataTransfer?.files[0];
+      if (!file) return;
+      event.preventDefault();
+      setView("document");
+      void openDocument(file);
+    }
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("drop", onDrop);
+    return () => {
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("drop", onDrop);
+    };
+  }, [openDocument]);
+
+  /** Keeps the live result on screen when leaving the state that produced it. */
+  function freezeLive() {
+    if (live && liveResult) {
+      setApplied((previous) => ({
+        ...previous,
+        [direction]: { result: liveResult, input, rules: activeRules },
+      }));
+    }
+  }
+
   function handleLiveChange(next: boolean) {
     // Leaving live mode keeps the result already on screen instead of blanking it.
-    if (!next && liveResult) setApplied({ result: liveResult, input, rules });
+    if (!next) freezeLive();
     setLive(next);
+  }
+
+  function handleDirectionChange(next: Direction) {
+    if (next === direction) return;
+    freezeLive();
+    setDirection(next);
+  }
+
+  function handleGenerateMarker(id: string) {
+    setRules((previous) =>
+      previous.map((rule) =>
+        rule.id === id ? { ...rule, replace: nextMarker(previous, rule) } : rule,
+      ),
+    );
   }
 
   const sortedTemplates = useMemo(
@@ -166,7 +261,9 @@ export default function Home() {
           <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
             <RulesPanel
               rules={rules}
-              counts={result.counts}
+              counts={counts}
+              issues={issues}
+              direction={direction}
               templates={sortedTemplates}
               selectedTemplateId={selectedTemplateId}
               templateName={templateName}
@@ -180,20 +277,48 @@ export default function Home() {
                 setRules((previous) => previous.filter((rule) => rule.id !== id))
               }
               onClearRules={handleClearRules}
+              onGenerateMarker={handleGenerateMarker}
             />
-            <WorkArea
-              input={input}
-              output={result.output}
-              sourcePieces={sourcePieces}
-              outputPieces={result.outputPieces}
-              rulesById={rulesById}
-              total={result.total}
-              live={live}
-              stale={stale}
-              onInputChange={setInput}
-              onLiveChange={handleLiveChange}
-              onApply={handleApply}
-            />
+            <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <ModeBar
+                view={view}
+                direction={direction}
+                onViewChange={setView}
+                onDirectionChange={handleDirectionChange}
+              />
+              {view === "text" ? (
+                <WorkArea
+                  direction={direction}
+                  input={input}
+                  output={result.output}
+                  sourcePieces={sourcePieces}
+                  outputPieces={result.outputPieces}
+                  rulesById={rulesById}
+                  total={result.total}
+                  live={live}
+                  stale={stale}
+                  onInputChange={(value) =>
+                    setInputs((previous) => ({ ...previous, [direction]: value }))
+                  }
+                  onLiveChange={handleLiveChange}
+                  onApply={handleApply}
+                />
+              ) : (
+                <DocumentArea
+                  direction={direction}
+                  file={doc.file}
+                  error={doc.error}
+                  busy={doc.busy}
+                  options={doc.options}
+                  processed={doc.processed}
+                  stale={docStale}
+                  onOptionsChange={doc.setOptions}
+                  onOpen={(file) => void doc.open(file)}
+                  onClose={doc.close}
+                  onApply={handleApplyDocument}
+                />
+              )}
+            </main>
           </div>
 
           <Footer />

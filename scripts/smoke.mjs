@@ -8,6 +8,10 @@
 // - Apply, Live preview or "Add rule" leaving the window, with a long rule list
 //   or a long text, at desktop and phone width;
 // - the keyboard flow (Enter adds a rule, Ctrl+Enter applies) breaking;
+// - restoring markers, filling a numbered marker, or flagging a shared one
+//   breaking;
+// - the document mode failing to open, clean, anonymize and download a Word
+//   file, or keeping its text anywhere but in memory;
 // - the legal notice losing its key statements;
 // - the interface not following the browser's language (English pinned, French
 //   checked on a first visit and with the saved setting), or the language
@@ -18,6 +22,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
+import { strFromU8, unzipSync } from "fflate";
+import { makeDocx } from "./fixtures.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const OUT = join(ROOT, "out");
@@ -349,6 +355,100 @@ try {
   check(dark === "rgb(17, 17, 16)", `dark scheme not applied (body is ${dark})`);
   await screenshot("desktop-dark.png");
   await page("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+
+  // Restore: the markers of an AI's reply go back to the original values.
+  await evaluate(`document.getElementById("direction-restore").click(), true`);
+  await wait(150);
+  const restoreLabel = await evaluate(`document.getElementById("original-label").textContent`);
+  check(restoreLabel === "Text with markers", `restore mode: the input panel reads "${restoreLabel}"`);
+  await evaluate(`__set(document.getElementById("input"), "Dear PERSON_2, PERSON_20 is not a marker."), true`);
+  await evaluate(`document.getElementById("apply").click(), true`);
+  await wait(200);
+  const restored = await evaluate(`document.querySelector('[data-testid="output"]').innerText`);
+  check(restored === "Dear Alice, PERSON_20 is not a marker.", `restore produced "${restored}"`);
+  await evaluate(`document.getElementById("direction-anonymize").click(), true`);
+  await wait(150);
+  const backToAnon = await evaluate(`document.querySelector('[data-testid="output"]').innerText`);
+  check(backToAnon.includes("PERSON_2") && !backToAnon.includes("Dear"), "switching back to anonymize lost its text");
+
+  // "#" fills the next numbered marker; two rules sharing one get flagged.
+  await evaluate(`(() => {
+    const finds = document.querySelectorAll('[data-field="find"]');
+    __set(finds[1], "Bob");
+    return true;
+  })()`);
+  await wait(50);
+  await evaluate(`document.querySelectorAll("[data-marker]")[1].click(), true`);
+  await wait(100);
+  const marker = await evaluate(`document.querySelectorAll('[data-field="replace"]')[1].value`);
+  check(marker === "[ANON_1]", `"#" filled "${marker}" instead of [ANON_1]`);
+  await evaluate(`__set(document.querySelectorAll('[data-field="replace"]')[1], "PERSON_2"), true`);
+  await wait(100);
+  const flagged = await evaluate(`document.querySelectorAll("[data-issues]").length`);
+  check(flagged === 2, `a shared marker flagged ${flagged} rule(s) instead of 2`);
+  await evaluate(`(() => {
+    __set(document.querySelectorAll('[data-field="find"]')[1], "");
+    __set(document.querySelectorAll('[data-field="replace"]')[1], "");
+    return true;
+  })()`);
+
+  // Document mode: a Word file is opened, cleaned, anonymized and downloaded.
+  const fixtures = mkdtempSync(join(tmpdir(), "innomi-files-"));
+  const downloads = mkdtempSync(join(tmpdir(), "innomi-downloads-"));
+  try {
+    const docxPath = join(fixtures, "Contrat Alice.docx");
+    writeFileSync(docxPath, makeDocx());
+    await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+    await evaluate(`document.getElementById("view-document").click(), true`);
+    await wait(150);
+    check(await evaluate(`__inView("#doc-apply")`), "document mode: Apply is off screen");
+    const { root } = await page("DOM.getDocument", { depth: 0 });
+    const { nodeId } = await page("DOM.querySelector", { nodeId: root.nodeId, selector: "#doc-input" });
+    await page("DOM.setFileInputFiles", { nodeId, files: [docxPath] });
+    await wait(800);
+    const findings = await evaluate(`document.querySelector('[data-testid="doc-findings"]')?.innerText ?? ""`);
+    for (const want of ["1 picture", "1 comment", "2 tracked changes", "1 run of hidden text", "Jean Dupont"]) {
+      check(findings.includes(want), `document mode: the report misses "${want}"`);
+    }
+    await evaluate(`document.querySelector('[data-option="removeImages"]').click(), true`);
+    await evaluate(`document.getElementById("doc-apply").click(), true`);
+    await wait(800);
+    const preview = await evaluate(`document.querySelector('[data-testid="doc-preview"]')?.innerText ?? ""`);
+    check(preview.includes("PERSON_2 Martin") && !/alice/i.test(preview), `document preview: ${preview.slice(0, 120)}`);
+    const outName = await evaluate(`document.querySelector('[data-testid="doc-output-name"]').textContent`);
+    check(outName === "Contrat PERSON_2.innomi.docx", `document output named "${outName}"`);
+    await screenshot("desktop-document.png");
+    await evaluate(`document.getElementById("doc-download").click(), true`);
+    const saved = join(downloads, outName);
+    for (let i = 0; i < 50 && !existsSync(saved); i++) await wait(100);
+    if (!existsSync(saved)) {
+      check(false, "document mode: the download never arrived");
+    } else {
+      const files = unzipSync(readFileSync(saved));
+      const all = Object.entries(files)
+        .filter(([name]) => /\.(xml|rels)$/.test(name))
+        .map(([, data]) => strFromU8(data))
+        .join("\n");
+      check(!/alice/i.test(all), "downloaded document still holds the name");
+      check(!all.includes("Jean Dupont"), "downloaded document still holds its author");
+      check(!all.includes("42 000"), "downloaded document still holds a tracked deletion");
+      check(!all.includes("invisible"), "downloaded document still holds hidden text");
+      check(!files["word/media/image1.png"], "downloaded document still holds its picture");
+    }
+    const storedNow = await evaluate(`JSON.stringify(localStorage)`);
+    check(!storedNow.includes("Salaire") && !storedNow.includes("Martin"), "the document's text reached localStorage");
+    await viewport(390, 844);
+    await wait(150);
+    check((await evaluate("__overflow()")).x <= 0, "390 px, document mode: horizontal scrolling");
+    check(await evaluate(`__inView("#doc-apply")`), "390 px, document mode: Apply is off screen");
+    await screenshot("phone-document.png");
+    await viewport(1440, 900);
+    await evaluate(`document.getElementById("view-text").click(), true`);
+    await wait(150);
+  } finally {
+    rmSync(fixtures, { recursive: true, force: true });
+    rmSync(downloads, { recursive: true, force: true });
+  }
 
   // Legal notice.
   // French first (saved setting), then English from cleared storage: the
