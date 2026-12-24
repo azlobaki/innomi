@@ -1,17 +1,11 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
-import type {
-  CleanOptions,
-  DocKind,
-  DocumentResult,
-  Finding,
-  Placeholders,
-} from "@/lib/documents";
-import type { DocumentErrorCode } from "@/lib/documents/package";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { CleanOptions, DocKind, DocumentResult, Finding, Placeholders } from "@/lib/documents";
+import { MAX_BYTES } from "@/lib/documents/formats";
+import type { DocumentFailure } from "@/lib/documents/protocol";
 import type { Rule } from "@/lib/types";
-
-type DocumentsModule = typeof import("@/lib/documents");
+import { DocumentFailed, openInWorker, processInWorker, startDocumentWorker } from "./documentWorker";
 
 export type LoadedFile = {
   name: string;
@@ -55,86 +49,102 @@ export const OPTIONS_BY_KIND: Record<DocKind, (keyof CleanOptions)[]> = {
 /**
  * The document being processed. Its bytes and the result live in this state
  * only: nothing reaches storage, and closing the file or reloading drops both.
- * The parsing code (and fflate) loads on first use, so the text mode stays light.
+ * The work itself happens in a worker (see documentWorker.ts), started once the
+ * page is idle: from then on, documents work without a network too.
  */
 export function useDocument() {
   const [file, setFile] = useState<LoadedFile | null>(null);
-  const [error, setError] = useState<DocumentErrorCode | null>(null);
+  const [error, setError] = useState<DocumentFailure | null>(null);
   const [busy, setBusy] = useState(false);
   const [options, setOptions] = useState<CleanOptions>(DEFAULT_OPTIONS);
   const [processed, setProcessed] = useState<ProcessedDocument | null>(null);
-  const moduleRef = useRef<Promise<DocumentsModule> | null>(null);
+  // Only the last thing asked for may change what is on screen.
+  const latest = useRef(0);
 
-  const load = useCallback(() => {
-    moduleRef.current ??= import("@/lib/documents");
-    return moduleRef.current;
+  useEffect(() => {
+    // Safari has no requestIdleCallback.
+    const start = () => void startDocumentWorker();
+    if (typeof window.requestIdleCallback !== "function") {
+      const timer = window.setTimeout(start, 1500);
+      return () => window.clearTimeout(timer);
+    }
+    const handle = window.requestIdleCallback(start, { timeout: 5000 });
+    return () => window.cancelIdleCallback(handle);
   }, []);
 
-  const fail = useCallback(async (caught: unknown) => {
-    const docs = await load();
-    setError(caught instanceof docs.DocumentError ? caught.code : "corrupt");
-  }, [load]);
+  /** Runs a task, unless something else is asked for before it ends. */
+  const run = useCallback(async <T,>(task: () => Promise<T>): Promise<T | null> => {
+    const turn = ++latest.current;
+    setBusy(true);
+    setError(null);
+    try {
+      const value = await task();
+      return turn === latest.current ? value : null;
+    } catch (caught) {
+      if (turn === latest.current) setError(caught instanceof DocumentFailed ? caught.code : "failed");
+      return null;
+    } finally {
+      if (turn === latest.current) setBusy(false);
+    }
+  }, []);
 
   const open = useCallback(
     async (picked: File) => {
-      setBusy(true);
-      setError(null);
       setProcessed(null);
       setFile(null);
-      try {
-        const docs = await load();
+      const loaded = await run(async (): Promise<LoadedFile> => {
+        if (picked.size > MAX_BYTES) throw new DocumentFailed("tooBig");
         const bytes = new Uint8Array(await picked.arrayBuffer());
-        const kind = docs.detectKind(picked.name, bytes);
-        const findings = docs.inspectDocument(kind, bytes);
-        setFile({ name: picked.name, size: picked.size, kind, bytes, findings });
-      } catch (caught) {
-        await fail(caught);
-      } finally {
-        setBusy(false);
-      }
+        const opened = await openInWorker({ name: picked.name, bytes });
+        return { name: picked.name, size: picked.size, bytes, ...opened };
+      });
+      if (loaded) setFile(loaded);
     },
-    [load, fail],
+    [run],
   );
 
   const close = useCallback(() => {
+    latest.current += 1;
+    setBusy(false);
     setFile(null);
     setProcessed(null);
     setError(null);
   }, []);
 
   const process = useCallback(
-    async (rules: Rule[], cleaning: CleanOptions, placeholders: Placeholders) => {
-      if (!file) return;
-      setBusy(true);
-      setError(null);
-      // Let the "Processing…" status paint before the main thread is busy.
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      try {
-        const docs = await load();
-        const result = docs.processDocument(file.kind, file.bytes, file.name, rules, cleaning, placeholders);
-        setProcessed({ result, file, rules, options: cleaning });
-      } catch (caught) {
-        await fail(caught);
-      } finally {
-        setBusy(false);
-      }
+    async (
+      rules: Rule[],
+      cleaning: CleanOptions,
+      placeholders: Placeholders,
+      restoring: boolean,
+    ): Promise<DocumentResult | null> => {
+      if (!file) return null;
+      const { kind, name, bytes } = file;
+      const result = await run(() =>
+        processInWorker({ kind, name, bytes, rules, options: cleaning, placeholders, restoring }),
+      );
+      if (result) setProcessed({ result, file, rules, options: cleaning });
+      return result;
     },
-    [file, load, fail],
+    [file, run],
   );
 
   return { file, error, busy, options, setOptions, processed, open, close, process };
 }
 
-/** Hands the bytes to the browser as a download; nothing leaves the machine. */
-export function download(result: DocumentResult): void {
-  const blob = new Blob([result.bytes as Uint8Array<ArrayBuffer>], { type: result.mime });
+/** Hands a file to the browser as a download; nothing leaves the machine. */
+export function saveFile(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = result.fileName;
+  link.download = name;
   document.body.appendChild(link);
   link.click();
   link.remove();
   // Revoked once the browser has had time to start the download.
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+export function download(result: DocumentResult): void {
+  saveFile(new Blob([result.bytes as Uint8Array<ArrayBuffer>], { type: result.mime }), result.fileName);
 }

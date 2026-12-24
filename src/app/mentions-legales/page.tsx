@@ -61,9 +61,16 @@ export default function LegalNotice() {
               Avertissement — limites de l&apos;outil
             </h2>
             <p className={PARAGRAPH}>
-              Innomi remplace dans un texte les chaînes que vous lui indiquez, et uniquement celles-là. Il ne détecte
-              aucune donnée sensible par lui-même : un nom, une adresse ou un identifiant absent de vos règles, mal
-              orthographié, coupé par un retour à la ligne ou écrit autrement reste tel quel dans le résultat.
+              Innomi remplace dans un texte les chaînes que vous lui indiquez, et uniquement celles-là. Il signale
+              quelques oublis probables (adresses e-mail, numéros de téléphone, IBAN, adresses IP, parties d&apos;un nom
+              déjà présent dans vos règles), mais il ne remplace rien sans votre accord et n&apos;en repère jamais la
+              totalité : un nom, une adresse ou un identifiant absent de vos règles, mal orthographié ou écrit autrement
+              reste tel quel dans le résultat.
+            </p>
+            <p className={PARAGRAPH}>
+              Pour un document, Innomi relit le fichier produit et signale les valeurs de vos règles qui s&apos;y
+              trouvent encore. Ce contrôle ne lit ni le texte contenu dans les images, ni les fichiers incorporés
+              dont il ne connaît pas le format.
             </p>
             <p className={PARAGRAPH}>
               Un texte passé dans Innomi n&apos;est donc pas pour autant anonymisé au sens du RGPD : des informations
@@ -88,8 +95,8 @@ export default function LegalNotice() {
               vous collez et son résultat ne sont envoyés à aucun serveur et ne sont pas conservés : ils disparaissent
               au rechargement ou à la fermeture de la page. Il en va de même des fichiers que vous ouvrez (Word, Excel,
               CSV, texte) : ils sont lus et réécrits en mémoire, dans la page, puis remis à votre navigateur sous
-              forme de téléchargement ; ils ne sont jamais envoyés. Une politique de sécurité du contenu interdit au
-              navigateur toute connexion réseau depuis la page.
+              forme de téléchargement ; ils ne sont jamais envoyés. Une politique de
+              sécurité du contenu interdit au navigateur toute connexion réseau depuis la page.
             </p>
             <p className={PARAGRAPH}>
               <strong>Stockage local.</strong> Deux clés peuvent exister dans le stockage local de votre navigateur, et
@@ -99,8 +106,9 @@ export default function LegalNotice() {
               stocké, et rien n&apos;est écrit tant que vous n&apos;enregistrez pas de modèle ni n&apos;utilisez le sélecteur FR | EN.
               Attention : le « texte à rechercher » d&apos;une règle est souvent la donnée sensible elle-même ; toute
               personne ayant accès à ce navigateur peut la lire. Vous pouvez supprimer un modèle depuis l&apos;application,
-              ou tous en effaçant les données du site dans votre navigateur. Le site ne dépose aucun cookie et
-              n&apos;utilise aucune mesure d&apos;audience ni aucun traceur publicitaire.
+              ou tous en effaçant les données du site dans votre navigateur. Un modèle
+              que vous exportez est un fichier ordinaire, enregistré là où vous le décidez, qui contient ces mêmes
+              valeurs en clair. Le site ne dépose aucun cookie et n&apos;utilise aucune mesure d&apos;audience ni aucun traceur publicitaire.
             </p>
             <p className={PARAGRAPH}>
               <strong>Journaux d&apos;hébergement.</strong> Comme tout hébergeur, Vercel enregistre les requêtes reçues
@@ -168,9 +176,14 @@ export default function LegalNotice() {
               Disclaimer — limits of the tool
             </h2>
             <p className={PARAGRAPH}>
-              Innomi replaces in a text the strings you give it, and only those. It detects no sensitive data by itself: a
-              name, an address or an identifier that is missing from your rules, misspelled, split by a line break or
-              written differently stays as it is in the result.
+              Innomi replaces in a text the strings you give it, and only those. It points out a few likely leftovers
+              (e-mail addresses, phone numbers, IBANs, IP addresses, parts of a name already in your rules), but it
+              replaces nothing without your say and never finds them all: a name, an address or an identifier that is
+              missing from your rules, misspelled or written differently stays as it is in the result.
+            </p>
+            <p className={PARAGRAPH}>
+              For a document, Innomi reads the file it produced again and reports the values of your rules still found
+              in it. This check reads neither the text inside pictures nor embedded files whose format it does not know.
             </p>
             <p className={PARAGRAPH}>
               A text run through Innomi is therefore not anonymised within the meaning of the GDPR: remaining information
@@ -193,8 +206,8 @@ export default function LegalNotice() {
               <strong>Texts processed.</strong> The replacement takes place entirely in your browser. The text you paste
               and its result are sent to no server and are not kept: they disappear when the page is reloaded or closed.
               The same goes for the files you open (Word, Excel, CSV, text): they are read and rewritten in memory, inside
-              the page, then handed back to your browser as a download; they are never uploaded. A content security policy
-              forbids the browser any network connection from the page.
+              the page, then handed back to your browser as a download; they are never uploaded. A content
+              security policy forbids the browser any network connection from the page.
             </p>
             <p className={PARAGRAPH}>
               <strong>Local storage.</strong> Two keys may exist in your browser&apos;s local storage, and nowhere else.{" "}
@@ -203,7 +216,8 @@ export default function LegalNotice() {
               FR | EN switch. No text is ever stored, and nothing is written until you save a template or use the
               FR | EN switch. Be careful: the &ldquo;text to find&rdquo; of a rule is often the sensitive data itself; anyone
               with access to this browser can read it. You can delete a template from the application, or all of them by
-              clearing the site&apos;s data in your browser. The site sets no cookies and uses no audience measurement or
+              clearing the site&apos;s data in your browser. A template you export is an ordinary file, saved where you
+              choose, that holds these same values in clear. The site sets no cookies and uses no audience measurement or
               advertising trackers.
             </p>
             <p className={PARAGRAPH}>

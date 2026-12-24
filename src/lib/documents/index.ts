@@ -1,5 +1,5 @@
 import type { Rule } from "../types.ts";
-import { TEXT_EXTENSIONS } from "./formats.ts";
+import { MAX_BYTES, TEXT_EXTENSIONS } from "./formats.ts";
 import { NO_CLEANING, fileName, finding, mediaFiles, type CleanOptions, type Finding, type Placeholders } from "./common.ts";
 import { checkDocx, docxText, inspectDocx, processDocx } from "./docx.ts";
 import { DocumentError, OfficePackage } from "./package.ts";
@@ -16,12 +16,8 @@ export type { FindingId } from "./common.ts";
 
 export type DocKind = "text" | "csv" | "docx" | "xlsx";
 
-/** Past this, a browser tab struggles to hold the file, its parts and the result. */
-export const MAX_BYTES = 100 * 1024 * 1024;
-
 /** Characters past which the preview stops: the downloaded file is always whole. */
 export const PREVIEW_LIMIT = 200_000;
-
 
 const MIME: Record<DocKind, string> = {
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

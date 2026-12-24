@@ -1,5 +1,6 @@
 "use client";
 
+import { memo } from "react";
 import { useT } from "@/i18n/LocaleContext";
 import type { Piece } from "@/lib/anonymize";
 import type { Rule } from "@/lib/types";
@@ -35,7 +36,8 @@ type Props = {
   rulesById: Record<string, Rule>;
 };
 
-export default function Highlight({ pieces, variant, rulesById }: Props) {
+/** Memoized: typing must not redraw thousands of marks that did not change. */
+export default memo(function Highlight({ pieces, variant, rulesById }: Props) {
   const { deleted, quote } = useT().highlight;
   return (
     <>
@@ -68,4 +70,4 @@ export default function Highlight({ pieces, variant, rulesById }: Props) {
       })}
     </>
   );
-}
+});

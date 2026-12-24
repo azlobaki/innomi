@@ -19,7 +19,7 @@ const plexMono = IBM_Plex_Mono({
 
 export const metadata: Metadata = {
   description:
-    "Scrub sensitive strings out of pasted text using reusable templates. Everything runs in your browser: no text is ever sent anywhere or stored.",
+    "Take sensitive values out of texts, Word and Excel files using reusable rules, then put them back. Everything runs in your browser: nothing is sent, and only the templates you save are stored.",
 };
 
 export default function RootLayout({

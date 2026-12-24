@@ -7,3 +7,6 @@ export const TEXT_EXTENSIONS = [
 ];
 
 export const ACCEPT = [".docx", ".xlsx", ".csv", ".tsv", ...TEXT_EXTENSIONS.map((ext) => `.${ext}`)].join(",");
+
+/** Past this, a browser tab struggles to hold the file, its parts and the result. */
+export const MAX_BYTES = 100 * 1024 * 1024;
