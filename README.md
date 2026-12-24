@@ -143,9 +143,14 @@ the download to check nothing of the original survived. It opens documents with
 the network cut, undoes what can be undone, and takes templates to a file and
 back. Screenshots land in `.smoke/`. Set `CHROME` to pick the browser binary.
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the type check,
-unit tests, lint, build and this browser test on every push and pull request,
-and keeps the screenshots when it fails.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push to
+`main`, every pull request and every Monday, in three independent jobs: type
+check, unit tests and lint; build and browser test (screenshots are kept when it
+fails); and a search for known vulnerabilities in the dependencies. After a
+production deployment,
+[.github/workflows/deployed.yml](.github/workflows/deployed.yml) checks that the
+public site answers with the headers of `vercel.json`. Dependabot proposes
+updates every week.
 
 ## How the replacement engine works
 
