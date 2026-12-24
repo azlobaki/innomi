@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { anonymize } from "./anonymize.ts";
-import { dominantForms, invertRules, markerKind, nextMarker, ruleIssues } from "./restore.ts";
+import { currentForms, dominantForms, invertRules, markerKind, nextMarker, restoreRules, ruleIssues, unknownMarkers } from "./restore.ts";
 import type { Rule } from "./types.ts";
 
 let seq = 0;
@@ -105,4 +105,57 @@ test("numbers markers after the highest one already used", () => {
   assert.equal(nextMarker([a, b, c, fresh], rule("carol@x.fr")), "[EMAIL_2]");
   // A rule's own marker does not count against it.
   assert.equal(nextMarker([a], a), "[ANON_1]");
+});
+
+test("recognizes markers an AI rewrote on its way back", () => {
+  const rules = [rule("Alice", "[ANON_1]"), rule("Bob", "[ANON_12]"), rule("a@x.fr", "[EMAIL_1]")];
+  const inverted = restoreRules(rules);
+  for (const [written, want] of [
+    ["[ANON_1]", "Alice"],
+    ["**[ANON_1]**", "**Alice**"],
+    ["\\[ANON\\_1\\]", "Alice"],
+    ["[ANON\\_1]", "Alice"],
+    ["\\[ANON_1\\]", "Alice"],
+    ["[anon_1]", "Alice"],
+    ["[ANON 1]", "Alice"],
+    ["[ANON-1]", "Alice"],
+    ["[ ANON_1 ]", "Alice"],
+    ["ANON_1 et ANON_12", "Alice et Bob"],
+    ["[Email_1]", "a@x.fr"],
+    ["ANON_123", "ANON_123"],
+  ]) {
+    assert.equal(anonymize(written, inverted).output, want, written);
+  }
+});
+
+test("rewritten forms never steal another rule's marker", () => {
+  const rules = [rule("Alice", "[ANON_1]"), rule("Bob", "ANON_1"), rule("Carol", "p1"), rule("Dan", "P1")];
+  assert.equal(anonymize("[ANON_1] ANON_1 p1 P1", restoreRules(rules)).output, "Alice Bob Carol Dan");
+  // An ordinary word used as a replacement keeps matching exactly.
+  assert.equal(anonymize("client Client", restoreRules([rule("ACME", "Client")])).output, "client ACME");
+});
+
+test("lists what still looks like a marker after a restore", () => {
+  const rules = [rule("Alice [REF_1]", "[ANON_1]")];
+  const result = anonymize("[ANON_1], [ANON_7], \\[EMAIL\\_2\\], [ANON_7], [1], [voir note]", restoreRules(rules));
+  assert.deepEqual(unknownMarkers(result.outputPieces), ["[ANON_7]", "[EMAIL_2]"]);
+});
+
+test("a remembered spelling is dropped once the rule looks for something else", () => {
+  const name = rule("alice", "[ANON_1]");
+  const seen = dominantForms(anonymize("Alice est là", [name]).sourcePieces);
+  const remembered = { [name.id]: { find: "alice", form: seen[name.id] } };
+  assert.deepEqual(currentForms([name], remembered), { [name.id]: "Alice" });
+  assert.deepEqual(currentForms([{ ...name, find: "Bob" }], remembered), {});
+});
+
+test("a remembered spelling never carries a line break or an invisible character", () => {
+  const name = rule("alice martin", "[ANON_1]");
+  const forms = dominantForms(anonymize("Alice\nMar\u00adtin", [name]).sourcePieces);
+  assert.equal(forms[name.id], "Alice Martin");
+});
+
+test("rules sharing a marker restore the first value, however it is written", () => {
+  const rules = [rule("Alice", "[ANON_1]"), rule("Bob", "[ANON_1]")];
+  assert.equal(anonymize("[ANON_1] \\[ANON\\_1\\]", restoreRules(rules)).output, "Alice Alice");
 });

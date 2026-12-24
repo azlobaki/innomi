@@ -8,6 +8,8 @@
  * decoded; a DOCTYPE is refused, so no entity is ever expanded.
  */
 
+import { ROOT_SCOPE, canonicalAttr, canonicalName, childScope, writtenName, type Scope } from "./namespaces.ts";
+
 export type XText = {
   kind: "text";
   value: string;
@@ -19,10 +21,17 @@ export type XText = {
 
 export type XRaw = { kind: "raw"; raw: string; parent: XElement | null };
 
+/** A name and its value, plus the name as the file wrote it when that differs. */
+export type XAttr = [name: string, value: string, written?: string];
+
 export type XElement = {
   kind: "element";
+  /** The name with Office's usual prefix, whatever prefix the file uses (see namespaces.ts). */
   name: string;
-  attrs: [string, string][];
+  /** The name as the file wrote it; null for an element created here. */
+  written: string | null;
+  scope: Scope | null;
+  attrs: XAttr[];
   children: XNode[];
   parent: XElement | null;
   selfClosing: boolean;
@@ -59,8 +68,8 @@ export class XmlError extends Error {}
 
 const ATTR = /([^\s=/>]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
 
-function parseAttrs(source: string): [string, string][] {
-  const attrs: [string, string][] = [];
+function parseAttrs(source: string): XAttr[] {
+  const attrs: XAttr[] = [];
   ATTR.lastIndex = 0;
   for (let match = ATTR.exec(source); match; match = ATTR.exec(source)) {
     attrs.push([match[1], decodeEntities(match[3] ?? match[4] ?? "")]);
@@ -129,7 +138,7 @@ export function parseXml(xml: string): XDocument {
       if (end === -1) throw new XmlError("unterminated end tag");
       const name = xml.slice(i + 2, end).trim();
       const open = stack.pop();
-      if (!open || open.name !== name) throw new XmlError(`unexpected </${name}>`);
+      if (!open || open.written !== name) throw new XmlError(`unexpected </${name}>`);
       i = end + 1;
     } else {
       const end = tagEnd(xml, i + 1);
@@ -137,10 +146,21 @@ export function parseXml(xml: string): XDocument {
       const selfClosing = xml[end - 1] === "/";
       const body = xml.slice(i + 1, selfClosing ? end - 1 : end);
       const nameEnd = body.search(/[\s/]|$/);
+      const written = body.slice(0, nameEnd);
+      const attrs = parseAttrs(body.slice(nameEnd));
+      const scope = childScope(stack[stack.length - 1]?.scope ?? ROOT_SCOPE, attrs);
+      if (!scope.usual) {
+        for (const attr of attrs) {
+          const name = canonicalAttr(attr[0], scope);
+          if (name !== attr[0]) [attr[0], attr[2]] = [name, attr[0]];
+        }
+      }
       const element: XElement = {
         kind: "element",
-        name: body.slice(0, nameEnd),
-        attrs: parseAttrs(body.slice(nameEnd)),
+        name: canonicalName(written, scope),
+        written,
+        scope,
+        attrs,
         children: [],
         parent: null,
         selfClosing,
@@ -152,17 +172,19 @@ export function parseXml(xml: string): XDocument {
       i = end + 1;
     }
   }
-  if (stack.length > 0) throw new XmlError(`unclosed <${stack[stack.length - 1].name}>`);
+  if (stack.length > 0) throw new XmlError(`unclosed <${stack[stack.length - 1].written}>`);
   if (!root) throw new XmlError("no root element");
   return { children: top, root };
 }
 
-function serializeNode(node: XNode, out: string[]): void {
+function serializeNode(node: XNode, out: string[], parent: XElement | null, inherited: Scope): void {
   if (node.kind === "raw") {
     out.push(node.raw);
   } else if (node.kind === "text") {
     out.push(node.value === node.original ? node.raw : escapeText(node.value));
   } else {
+    const scope = node.scope ?? inherited;
+    const tag = node.written ?? writtenName(node.name, scope, parent);
     const empty = node.children.length === 0;
     // A self-closing tag that gained children has to be rebuilt; anything else
     // keeps the start tag it was read with.
@@ -171,20 +193,20 @@ function serializeNode(node: XNode, out: string[]): void {
     if (reuse) {
       out.push(node.rawStart!);
     } else {
-      let start = `<${node.name}`;
-      for (const [name, value] of node.attrs) start += ` ${name}="${escapeAttr(value)}"`;
+      let start = `<${tag}`;
+      for (const [name, value, written] of node.attrs) start += ` ${written ?? name}="${escapeAttr(value)}"`;
       out.push(closed ? `${start}/>` : `${start}>`);
     }
     if (!closed) {
-      for (const child of node.children) serializeNode(child, out);
-      out.push(`</${node.name}>`);
+      for (const child of node.children) serializeNode(child, out, { ...node, written: tag }, scope);
+      out.push(`</${tag}>`);
     }
   }
 }
 
 export function serializeXml(doc: XDocument): string {
   const out: string[] = [];
-  for (const node of doc.children) serializeNode(node, out);
+  for (const node of doc.children) serializeNode(node, out, null, ROOT_SCOPE);
   return out.join("");
 }
 
@@ -200,7 +222,7 @@ export function setAttr(element: XElement, name: string, value: string): void {
   const index = element.attrs.findIndex(([key]) => key === name);
   if (index === -1) element.attrs.push([name, value]);
   else if (element.attrs[index][1] === value) return;
-  else element.attrs[index] = [name, value];
+  else element.attrs[index] = [name, value, element.attrs[index][2]];
   element.rawStart = null;
 }
 
@@ -305,12 +327,14 @@ export function unwrap(element: XElement): void {
 
 export function createElement(
   name: string,
-  attrs: [string, string][] = [],
+  attrs: XAttr[] = [],
   content: XNode[] | string = [],
 ): XElement {
   const element: XElement = {
     kind: "element",
     name,
+    written: null,
+    scope: null,
     attrs,
     children: [],
     parent: null,

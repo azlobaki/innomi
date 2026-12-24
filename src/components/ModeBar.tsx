@@ -6,9 +6,9 @@ export type View = "text" | "document";
 export type Direction = "anonymize" | "restore";
 
 const SEGMENT =
-  "border px-3 py-1 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink";
+  "border px-3 py-1 text-xs font-medium pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink";
 const ON = "border-ink bg-ink text-paper";
-const OFF = "border-hairline bg-field text-muted hover:border-ink hover:text-ink";
+const OFF = "border-control bg-field text-muted hover:border-ink hover:text-ink";
 
 function Segmented<T extends string>({
   label,
