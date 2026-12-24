@@ -109,7 +109,13 @@ export const plainForm = (text: string): string =>
  * Only rules that met at least one occurrence appear.
  */
 export function dominantForms(sourcePieces: Piece[]): Record<string, string> {
-  const tallies = new Map<string, Map<string, number>>();
+  return usualForms(countForms(sourcePieces, new Map()));
+}
+
+type Spellings = Map<string, Map<string, number>>;
+
+/** Adds the spellings met in these pieces to `tallies`. */
+export function countForms(sourcePieces: Piece[], tallies: Spellings): Spellings {
   for (const piece of sourcePieces) {
     if (piece.ruleId === null) continue;
     let tally = tallies.get(piece.ruleId);
@@ -120,17 +126,19 @@ export function dominantForms(sourcePieces: Piece[]): Record<string, string> {
     const form = plainForm(piece.text);
     tally.set(form, (tally.get(form) ?? 0) + 1);
   }
+  return tallies;
+}
+
+export function usualForms(tallies: Spellings): Record<string, string> {
   const forms: Record<string, string> = {};
   for (const [ruleId, tally] of tallies) {
-    let best = "";
     let bestCount = 0;
     for (const [form, count] of tally) {
       if (count > bestCount) {
-        best = form;
+        forms[ruleId] = form;
         bestCount = count;
       }
     }
-    forms[ruleId] = best;
   }
   return forms;
 }

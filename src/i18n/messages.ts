@@ -137,6 +137,18 @@ const en = {
       macros: () => "Macros (VBA code): they are kept as they are",
       separator: (n: number) =>
         `${n} replacement${n === 1 ? "" : "s"} containing the separator, a quote or a line break: the columns will shift`,
+      thumbnail: () => "A picture of the first page, kept inside the file",
+      leftover: (n: number) =>
+        n === 1
+          ? "A value your rules look for is still in this file, in a place Innomi cannot rewrite. Check it before you share:"
+          : `Values your rules look for are still in this file, in ${n} places Innomi cannot rewrite. Check them before you share:`,
+      imagesLeft: (n: number) => `${n} picture${n === 1 ? "" : "s"} could not be removed:`,
+      embeddedKept: (n: number) =>
+        `${n} embedded file${n === 1 ? "" : "s"} the rules cannot be applied to, kept as ${n === 1 ? "it is" : "they are"}:`,
+      encodedParts: (n: number) =>
+        `${n} part${n === 1 ? "" : "s"} of this e-mail written in base64: the rules did not read ${n === 1 ? "it" : "them"}`,
+      encoding: (n: number) =>
+        `${n} byte${n === 1 ? "" : "s"} that ${n === 1 ? "does" : "do"} not fit the file’s encoding, kept as ${n === 1 ? "it was" : "they were"}`,
     },
     details: {
       "dc:creator": "Author",
@@ -168,7 +180,9 @@ const en = {
       legacy:
         "Old binary format (.doc, .xls), macro-enabled or password-protected file: save it as .docx or .xlsx, without a password, first.",
       corrupt: "This file could not be read: it is damaged, or not what its extension says.",
+      unknown: "Innomi does not recognize the content of this file, so it cannot promise to clean it. Open it in Word or Excel, save it again, then retry.",
       tooBig: "This file is over 100 MB, too large to process in a browser tab.",
+      unpacked: "Once unpacked, this file is too large to process in a browser tab.",
     },
     download: "Download",
     copyText: "Copy text",
@@ -336,6 +350,18 @@ const fr: Messages = {
       macros: () => "Macros (code VBA)\u00a0: elles sont conservées telles quelles",
       separator: (n: number) =>
         `${n}\u00a0remplacement${n > 1 ? "s" : ""} contenant le séparateur, un guillemet ou un saut de ligne\u00a0: les colonnes vont se décaler`,
+      thumbnail: () => "Une image de la première page, conservée dans le fichier",
+      leftover: (n: number) =>
+        n <= 1
+          ? "Une valeur recherchée par vos règles est encore dans ce fichier, à un endroit qu’Innomi ne sait pas réécrire. Vérifiez avant de le partager\u00a0:"
+          : `Des valeurs recherchées par vos règles sont encore dans ce fichier, à ${n}\u00a0endroits qu’Innomi ne sait pas réécrire. Vérifiez avant de le partager\u00a0:`,
+      imagesLeft: (n: number) => `${n}\u00a0image${n > 1 ? "s n’ont" : " n’a"} pas pu être supprimée${n > 1 ? "s" : ""}\u00a0:`,
+      embeddedKept: (n: number) =>
+        `${n}\u00a0fichier${n > 1 ? "s incorporés" : " incorporé"} où les règles ne peuvent pas s’appliquer, conservé${n > 1 ? "s" : ""} tel${n > 1 ? "s" : ""} quel${n > 1 ? "s" : ""}\u00a0:`,
+      encodedParts: (n: number) =>
+        `${n}\u00a0partie${n > 1 ? "s" : ""} de cet e-mail écrite${n > 1 ? "s" : ""} en base64\u00a0: les règles ne l${n > 1 ? "es ont" : "’ont"} pas lue${n > 1 ? "s" : ""}`,
+      encoding: (n: number) =>
+        `${n}\u00a0octet${n > 1 ? "s" : ""} hors de l’encodage du fichier, conservé${n > 1 ? "s" : ""} tel${n > 1 ? "s" : ""} quel${n > 1 ? "s" : ""}`,
     },
     details: {
       "dc:creator": "Auteur",
@@ -368,6 +394,9 @@ const fr: Messages = {
       legacy:
         "Ancien format binaire (.doc, .xls), fichier à macros ou protégé par mot de passe\u00a0: enregistrez-le d’abord en .docx ou .xlsx, sans mot de passe.",
       corrupt: "Impossible de lire ce fichier\u00a0: il est endommagé, ou n’est pas ce qu’indique son extension.",
+      unknown:
+        "Innomi ne reconnaît pas le contenu de ce fichier et ne peut donc pas garantir son nettoyage. Ouvrez-le dans Word ou Excel, enregistrez-le de nouveau, puis réessayez.",
+      unpacked: "Une fois décompressé, ce fichier est trop volumineux pour être traité dans un onglet de navigateur.",
       tooBig: "Ce fichier dépasse 100\u00a0Mo, trop pour être traité dans un onglet de navigateur.",
     },
     download: "Télécharger",

@@ -1,24 +1,44 @@
-import { anonymize } from "../anonymize.ts";
+import { anonymize, type AnonymizeOptions, type AnonymizeResult } from "../anonymize.ts";
+import { countForms } from "../restore.ts";
 import type { Rule } from "../types.ts";
 
-/** Occurrences replaced across a whole document, keyed by rule id. */
-export type Tally = { counts: Record<string, number>; total: number };
+/** What the rules did across a whole document, keyed by rule id. */
+export type Tally = {
+  counts: Record<string, number>;
+  total: number;
+  /** How often each spelling was met, so a restore can bring back the usual one. */
+  spellings: Map<string, Map<string, number>>;
+};
 
 export function newTally(rules: Rule[]): Tally {
-  return { counts: Object.fromEntries(rules.map((rule) => [rule.id, 0])), total: 0 };
+  return { counts: Object.fromEntries(rules.map((rule) => [rule.id, 0])), total: 0, spellings: new Map() };
 }
 
-function record(tally: Tally, counts: Record<string, number>, total: number): void {
-  for (const [id, count] of Object.entries(counts)) tally.counts[id] = (tally.counts[id] ?? 0) + count;
-  tally.total += total;
+export function record(tally: Tally, result: AnonymizeResult): void {
+  tally.total += result.total;
+  countForms(result.sourcePieces, tally.spellings);
+  for (const [id, count] of Object.entries(result.counts)) {
+    if (count > 0) tally.counts[id] = (tally.counts[id] ?? 0) + count;
+  }
 }
 
 /** Rewrites one standalone value (an attribute, a cell, a file name). */
-export function rewriteValue(value: string, rules: Rule[], tally: Tally): string {
+export function rewriteValue(value: string, rules: Rule[], tally: Tally, options?: AnonymizeOptions): string {
   if (value.length === 0) return value;
-  const result = anonymize(value, rules);
+  const result = anonymize(value, rules, options);
   if (result.total === 0) return value;
-  record(tally, result.counts, result.total);
+  record(tally, result);
+  return result.output;
+}
+
+/**
+ * A number is only replaced when a rule names it whole: a rule "45" must not
+ * turn 45231 into text. Returns null when none does.
+ */
+export function rewriteWhole(value: string, rules: Rule[], tally: Tally): string | null {
+  const result = anonymize(value, rules);
+  if (result.total !== 1 || result.sourcePieces.length !== 1) return null;
+  record(tally, result);
   return result.output;
 }
 
@@ -32,13 +52,21 @@ export function rewriteValue(value: string, rules: Rule[], tally: Tally): string
  * the joined text; its replacement goes into the fragment where it starts, and
  * the rest of the match is removed from the fragments that follow. Untouched
  * text stays in the fragment, and so in the formatting, it came from.
+ *
+ * `fixed` marks fragments that stand for something else than text, such as a
+ * tab: they separate words, and are never written to.
  */
-export function rewriteFragments(texts: string[], rules: Rule[], tally: Tally): string[] | null {
+export function rewriteFragments(
+  texts: string[],
+  rules: Rule[],
+  tally: Tally,
+  fixed: boolean[] = [],
+): string[] | null {
   const joined = texts.join("");
   if (joined.length === 0) return null;
   const result = anonymize(joined, rules);
   if (result.total === 0) return null;
-  record(tally, result.counts, result.total);
+  record(tally, result);
 
   const ends: number[] = [];
   let sum = 0;
@@ -63,7 +91,10 @@ export function rewriteFragments(texts: string[], rules: Rule[], tally: Tally): 
         p += take;
       }
     } else {
-      out[node] += written;
+      let target = node;
+      while (fixed[target] && target + 1 < texts.length) target++;
+      while (fixed[target] && target > 0) target--;
+      out[target] += written;
     }
     pos += source.text.length;
   });

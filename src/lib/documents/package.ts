@@ -10,7 +10,19 @@ import {
   type XElement,
 } from "./xml.ts";
 
-export type DocumentErrorCode = "unsupported" | "legacy" | "corrupt" | "tooBig";
+export type DocumentErrorCode =
+  | "unsupported"
+  | "legacy"
+  | "corrupt"
+  /** Opens, but holds none of the parts expected: better refused than returned untouched. */
+  | "unknown"
+  | "tooBig"
+  /** Small as a file, enormous once unpacked. */
+  | "unpacked";
+
+/** What a tab can reasonably hold once unpacked, and in how many parts. */
+const MAX_UNPACKED = 300 * 1024 * 1024;
+const MAX_PARTS = 20_000;
 
 export class DocumentError extends Error {
   readonly code: DocumentErrorCode;
@@ -75,10 +87,20 @@ export class OfficePackage {
 
   static open(bytes: Uint8Array): OfficePackage {
     let entries: Record<string, Uint8Array>;
+    let unpacked = 0;
+    let parts = 0;
     try {
-      entries = unzipSync(bytes);
-    } catch {
-      throw new DocumentError("corrupt");
+      entries = unzipSync(bytes, {
+        // Called with each part's declared size, before anything is unpacked.
+        filter: ({ originalSize }) => {
+          unpacked += originalSize;
+          parts += 1;
+          if (unpacked > MAX_UNPACKED || parts > MAX_PARTS) throw new DocumentError("unpacked");
+          return true;
+        },
+      });
+    } catch (error) {
+      throw error instanceof DocumentError ? error : new DocumentError("corrupt");
     }
     const files = new Map<string, Uint8Array>();
     for (const [name, data] of Object.entries(entries)) {
@@ -111,6 +133,15 @@ export class OfficePackage {
     return doc;
   }
 
+  /** Like `xml`, for parts that may not be well-formed, such as Excel's VML drawings. */
+  tryXml(path: string): XDocument | null {
+    try {
+      return this.xml(path);
+    } catch {
+      return null;
+    }
+  }
+
   /** Relationships declared by a part ("" for the package root). */
   rels(part: string): Relationship[] {
     const relsPath = part === "" ? "_rels/.rels" : relsPathOf(part);
@@ -128,6 +159,24 @@ export class OfficePackage {
         element,
       };
     });
+  }
+
+  /**
+   * Parts reached by a relationship of this type (the end of its URI), plus
+   * those at the usual place: tools other than Office name parts their own way.
+   */
+  partsOfType(type: string, usual?: RegExp): string[] {
+    const found = new Set<string>(usual ? this.paths(usual) : []);
+    for (const { rels } of this.allRels()) {
+      for (const rel of rels) if (rel.path && rel.type.endsWith(type) && this.files.has(rel.path)) found.add(rel.path);
+    }
+    return [...found];
+  }
+
+  /** The document or workbook itself. */
+  mainPart(usual: string): string {
+    const rel = this.rels("").find((r) => r.type.endsWith("/officeDocument") && r.path && this.files.has(r.path));
+    return rel?.path ?? usual;
   }
 
   /** Every relationships file in the package, with the part it belongs to. */
@@ -169,10 +218,19 @@ export class OfficePackage {
     return removed;
   }
 
+  /** Drops every relationship of a part whose type ends this way, and the parts only it reached. */
+  removeRels(part: string, type: string): void {
+    for (const rel of this.rels(part)) {
+      if (!rel.type.endsWith(type)) continue;
+      removeNode(rel.element);
+      if (rel.path) this.removePart(rel.path);
+    }
+  }
+
   /** Removes the elements of `source` that use relationship `id`, among `names`. */
   dropReferences(refs: { source: string; id: string }[], names: string[]): void {
     for (const { source, id } of refs) {
-      const doc = this.xml(source);
+      const doc = this.tryXml(source);
       if (!doc) continue;
       for (const element of [...descendants(doc)]) {
         if (!names.includes(element.name)) continue;
@@ -184,8 +242,12 @@ export class OfficePackage {
   /** Relationship ids a part still refers to. */
   referencedIds(part: string): Set<string> {
     const ids = new Set<string>();
-    const doc = this.xml(part);
-    if (!doc) return ids;
+    const doc = this.tryXml(part);
+    if (!doc) {
+      // Unreadable: count every relationship as in use rather than break one.
+      for (const rel of this.rels(part)) ids.add(rel.id);
+      return ids;
+    }
     const walk = (element: XElement) => {
       for (const [name, value] of element.attrs) if (REL_ATTR.test(name)) ids.add(value);
       for (const child of element.children) if (child.kind === "element") walk(child);

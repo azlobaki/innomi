@@ -47,7 +47,7 @@ export const DEFAULT_OPTIONS: CleanOptions = {
 /** The options that mean something for each kind of file, in display order. */
 export const OPTIONS_BY_KIND: Record<DocKind, (keyof CleanOptions)[]> = {
   docx: ["removeMetadata", "acceptRevisions", "removeHiddenText", "removeComments", "removeImages", "removeEmbedded"],
-  xlsx: ["removeMetadata", "removeComments", "removeImages", "flattenFormulas"],
+  xlsx: ["removeMetadata", "removeComments", "removeImages", "removeEmbedded", "flattenFormulas"],
   csv: [],
   text: [],
 };
