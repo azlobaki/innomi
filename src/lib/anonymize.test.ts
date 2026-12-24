@@ -185,3 +185,66 @@ test("accent-insensitive and case-sensitive together", () => {
   ]);
   assert.equal(result.output, "E ELISE élise");
 });
+
+test("finds a name whatever spaces, breaks or invisible characters it is typed with", () => {
+  const name = rule("Alice Martin", "P1");
+  for (const written of [
+    "Alice\u00a0Martin",
+    "Alice\u202fMartin",
+    "Alice  Martin",
+    "Alice\nMartin",
+    "Alice \r\nMartin",
+    "Alice Mar\u00adtin",
+    "Al\u200bice Martin",
+  ]) {
+    const result = anonymize(`<${written}>`, [name]);
+    assert.equal(result.output, "<P1>", JSON.stringify(written));
+    assert.equal(result.sourcePieces.map((piece) => piece.text).join(""), `<${written}>`);
+  }
+  // The other way round: a value copied with a non-breaking space.
+  assert.equal(anonymize("Alice Martin", [rule("Alice\u00a0Martin", "P1")]).output, "P1");
+});
+
+test("a blank line or a tab still separates two words", () => {
+  const name = rule("Alice Martin", "P1");
+  assert.equal(anonymize("Alice\n\nMartin", [name]).total, 0);
+  assert.equal(anonymize("Alice\tMartin", [name]).total, 0);
+});
+
+test("line breaks can be kept as boundaries, for tables", () => {
+  const name = rule("Alice Martin", "P1");
+  assert.equal(anonymize("x,Alice\nMartin,y", [name], { acrossLines: false }).total, 0);
+  assert.equal(anonymize("x,Alice\u00a0Martin,y", [name], { acrossLines: false }).total, 1);
+});
+
+test("spaces typed in a rule never swallow a line break at its edge", () => {
+  assert.equal(anonymize("M. \nSuite", [rule("M. ", "X")]).total, 0);
+  assert.equal(anonymize("a  b c", [rule("  ", "_")]).output, "a_b c");
+});
+
+test("composed and decomposed accents are the same letter", () => {
+  const decomposed = "He\u0301le\u0300ne";
+  assert.equal(anonymize(`${decomposed}!`, [rule("Hélène", "P1")]).output, "P1!");
+  assert.equal(anonymize("Hélène!", [rule(decomposed, "P1")]).output, "P1!");
+  assert.equal(anonymize(`${decomposed}!`, [rule("helene", "P1", false, { ignoreAccents: true })]).output, "P1!");
+  // Never half a letter.
+  assert.equal(anonymize(decomposed, [rule("Helene", "P1")]).total, 0);
+});
+
+test("typographic apostrophes and hyphens match the typed ones", () => {
+  assert.equal(anonymize("Jeanne d\u2019Arc", [rule("d'Arc", "X")]).output, "Jeanne X");
+  assert.equal(anonymize("Jean\u2011Pierre", [rule("Jean-Pierre", "X")]).output, "X");
+});
+
+test("an invisible character does not make a word boundary", () => {
+  const paul = rule("Paul", "P1", false, { wholeWord: true });
+  assert.equal(anonymize("Paul\u00adette", [paul]).total, 0);
+});
+
+test("many rules on many short values stay fast", () => {
+  const rules = Array.from({ length: 100 }, (_, i) => rule(`Nom${i}`, `[A${i}]`, false, { ignoreAccents: i % 2 === 0 }));
+  const started = performance.now();
+  for (let i = 0; i < 30_000; i++) anonymize(`Paragraphe ${i} pour Dupont à Lyon, avec un peu de texte.`, rules);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 2500, `too slow: ${elapsed.toFixed(0)} ms`);
+});

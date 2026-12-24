@@ -25,6 +25,85 @@ export function invertRules(rules: Rule[], forms: Record<string, string> = {}): 
   }));
 }
 
+/** Something a reader would take for a marker, not for an ordinary word. */
+const DISTINCTIVE = /[\d_[\]{}<>]/;
+const NUMBERED = /^\[([\p{L}\p{N}]+)_(\d+)\]$/u;
+const markdown = (marker: string) => marker.replace(/[_[\]*]/g, "\\$&");
+
+/** The ways a chat assistant commonly rewrites a marker: Markdown escapes, lost brackets, other case. */
+function rewrittenForms(marker: string): string[] {
+  if (!DISTINCTIVE.test(marker)) return [];
+  const forms = [marker, markdown(marker), marker.replace(/_/g, "\\_"), marker.replace(/[[\]]/g, "\\$&")];
+  const numbered = NUMBERED.exec(marker);
+  if (numbered) {
+    const [, kind, number] = numbered;
+    forms.push(`${kind}_${number}`, `${kind}\\_${number}`, `[${kind} ${number}]`, `[${kind}-${number}]`, `[ ${kind}_${number} ]`);
+  }
+  return [...new Set(forms)];
+}
+
+/**
+ * The inverted rules, plus the rewritten forms of each marker. The exact ones
+ * come first, and a form that could stand for two rules is left out.
+ */
+export function restoreRules(rules: Rule[], forms: Record<string, string> = {}): Rule[] {
+  const exact = invertRules(rules, forms);
+  const owners = new Map<string, string>();
+  for (const rule of exact) if (rule.find && !owners.has(rule.find)) owners.set(rule.find, rule.id);
+  const taken = new Map<string, string>();
+  const shared = new Set<string>();
+  const claim = (form: string, id: string) => {
+    const key = form.toLowerCase();
+    if (taken.has(key) && taken.get(key) !== id) shared.add(key);
+    else taken.set(key, id);
+  };
+  for (const [marker, id] of owners) claim(marker, id);
+  const variants: Rule[] = [];
+  for (const rule of exact) {
+    // Rules sharing a marker cannot be told apart: only the first restores it.
+    if (!rule.find || owners.get(rule.find) !== rule.id) continue;
+    for (const form of rewrittenForms(rule.find)) {
+      claim(form, rule.id);
+      variants.push({ ...rule, find: form, caseSensitive: false });
+    }
+  }
+  return [...exact, ...variants.filter((rule) => !shared.has(rule.find.toLowerCase()))];
+}
+
+const MARKER_LIKE = /\\?\[ ?(\p{L}{2,})(?:\\?[_ -])(\d+) ?\\?\]/gu;
+
+/** Markers left in a restored text: no rule knows them, or the reply changed them too much. */
+export function unknownMarkers(outputPieces: Piece[]): string[] {
+  const found = new Set<string>();
+  for (const piece of outputPieces) {
+    if (piece.ruleId !== null) continue;
+    for (const [, kind, number] of piece.text.matchAll(MARKER_LIKE)) found.add(`[${kind.toUpperCase()}_${number}]`);
+  }
+  return [...found];
+}
+
+/** The spelling a rule met, with the search text it had then. */
+export type Remembered = Record<string, { find: string; form: string }>;
+
+export function remember(rules: Rule[], forms: Record<string, string>): Remembered {
+  return Object.fromEntries(
+    rules.filter((rule) => forms[rule.id]).map((rule) => [rule.id, { find: rule.find, form: forms[rule.id] }]),
+  );
+}
+
+/** Remembered spellings still worth using: an edited rule now stands for something else. */
+export function currentForms(rules: Rule[], remembered: Remembered): Record<string, string> {
+  return Object.fromEntries(
+    rules
+      .filter((rule) => remembered[rule.id]?.find === rule.find)
+      .map((rule) => [rule.id, remembered[rule.id].form]),
+  );
+}
+
+/** A spelling as someone would type it: plain spaces, nothing invisible. */
+export const plainForm = (text: string): string =>
+  text.replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, "").replace(/\s+/g, " ");
+
 /**
  * For each rule, the most frequent spelling it matched in the source text.
  * Only rules that met at least one occurrence appear.
@@ -38,7 +117,8 @@ export function dominantForms(sourcePieces: Piece[]): Record<string, string> {
       tally = new Map();
       tallies.set(piece.ruleId, tally);
     }
-    tally.set(piece.text, (tally.get(piece.text) ?? 0) + 1);
+    const form = plainForm(piece.text);
+    tally.set(form, (tally.get(form) ?? 0) + 1);
   }
   const forms: Record<string, string> = {};
   for (const [ruleId, tally] of tallies) {

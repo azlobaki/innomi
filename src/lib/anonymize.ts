@@ -1,4 +1,5 @@
-import type { Rule } from "./types";
+import { foldText, isBlank, unfolded, type Folded } from "./fold.ts";
+import type { Rule } from "./types.ts";
 
 /**
  * A run of text, tagged with the rule that acted on it. `ruleId: null` marks
@@ -38,33 +39,34 @@ type Candidate = {
   rule: Rule;
 };
 
-const COMBINING_MARKS = /\p{M}/gu;
-
-/**
- * Lowercases and/or strips accents while guaranteeing that every character
- * keeps its original length, so offsets in the folded copy still address the
- * source text. A handful of code points grow when lowercased (U+0130 "İ"
- * becomes two code units) and ligatures like "œ" have no one-letter base;
- * those are left untouched rather than shifting every index that follows.
- */
+/** The comparable form of a value: same letters whatever the way they are typed. */
 export function fold(text: string, lower: boolean, stripAccents: boolean): string {
-  if (!lower && !stripAccents) return text;
-  let out = "";
-  for (const char of text) {
-    let next = char;
-    // ASCII has no accents: skip the costly normalization for most of a text.
-    if (stripAccents && char.charCodeAt(0) > 0x7f) {
-      const base = next.normalize("NFD").replace(COMBINING_MARKS, "");
-      // A lone combining mark folds to nothing: keep it rather than shift.
-      if (base.length === next.length) next = base;
-    }
-    if (lower) {
-      const lowered = next.toLowerCase();
-      if (lowered.length === next.length) next = lowered;
-    }
-    out += next;
+  return isBlank(text) ? text : foldText(text, { lower, stripAccents, acrossLines: true }).text;
+}
+
+export type AnonymizeOptions = {
+  /** Lets "Alice Martin" match over a line break. Off for tables, where a line is a record. */
+  acrossLines?: boolean;
+};
+
+type Compiled = { rule: Rule; order: number; needle: string; lower: boolean; strip: boolean; exact: boolean };
+
+/** Documents run the same rules over thousands of short values: prepare them once. */
+const compiledRules = new WeakMap<Rule[], Compiled[]>();
+
+function compile(rules: Rule[]): Compiled[] {
+  let compiled = compiledRules.get(rules);
+  if (!compiled) {
+    compiled = rules
+      .map((rule, order) => {
+        const lower = !rule.caseSensitive;
+        const strip = rule.ignoreAccents === true;
+        return { rule, order, needle: fold(rule.find, lower, strip), lower, strip, exact: isBlank(rule.find) };
+      })
+      .filter(({ needle }) => needle.length > 0);
+    compiledRules.set(rules, compiled);
   }
-  return out;
+  return compiled;
 }
 
 const WORD_CHAR = /[\p{L}\p{N}_]/u;
@@ -108,14 +110,13 @@ function isWholeWord(text: string, start: number, end: number): boolean {
  * would silently turn Alice into Carol. Here each rule only ever matches the
  * original text, and overlapping matches are settled once: leftmost first, then
  * longest, then by rule order.
+ *
+ * Texts are compared folded (see fold.ts), and always cut out of the original.
  */
-export function anonymize(text: string, rules: Rule[]): AnonymizeResult {
+export function anonymize(text: string, rules: Rule[], { acrossLines = true }: AnonymizeOptions = {}): AnonymizeResult {
   const counts: Record<string, number> = {};
-  const active: Rule[] = [];
-  for (const rule of rules) {
-    counts[rule.id] = 0;
-    if (rule.find.length > 0) active.push(rule);
-  }
+  for (const rule of rules) counts[rule.id] = 0;
+  const active = compile(rules);
   const inert = (): AnonymizeResult => ({
     output: text,
     sourcePieces: untouched(text),
@@ -126,34 +127,32 @@ export function anonymize(text: string, rules: Rule[]): AnonymizeResult {
   if (text.length === 0 || active.length === 0) return inert();
 
   // One folded copy of the text per combination of options actually in use.
-  const haystacks = new Map<string, string>();
-  const haystackFor = (lower: boolean, strip: boolean): string => {
-    const key = `${lower}:${strip}`;
+  const haystacks = new Map<string, Folded>();
+  const haystackFor = (lower: boolean, strip: boolean, exact: boolean): Folded => {
+    const key = exact ? "exact" : `${lower}:${strip}`;
     let haystack = haystacks.get(key);
     if (haystack === undefined) {
-      haystack = fold(text, lower, strip);
+      haystack = exact ? unfolded(text) : foldText(text, { lower, stripAccents: strip, acrossLines });
       haystacks.set(key, haystack);
     }
     return haystack;
   };
 
   const candidates: Candidate[] = [];
-  active.forEach((rule, order) => {
-    const lower = !rule.caseSensitive;
-    const strip = rule.ignoreAccents === true;
-    const haystack = haystackFor(lower, strip);
-    const needle = fold(rule.find, lower, strip);
+  for (const { rule, order, needle, lower, strip, exact } of active) {
+    const haystack = haystackFor(lower, strip, exact);
     let from = 0;
     for (;;) {
-      const start = haystack.indexOf(needle, from);
-      if (start === -1) break;
+      const at = haystack.text.indexOf(needle, from);
+      if (at === -1) break;
       // Step by one so overlapping occurrences stay in the running; the
       // conflict resolution below decides which ones survive.
-      from = start + 1;
-      if (rule.wholeWord && !isWholeWord(text, start, start + needle.length)) continue;
-      candidates.push({ start, length: needle.length, order, rule });
+      from = at + 1;
+      if (rule.wholeWord && !isWholeWord(haystack.text, at, at + needle.length)) continue;
+      const bounds = haystack.toSource(at, needle.length);
+      if (bounds) candidates.push({ start: bounds[0], length: bounds[1] - bounds[0], order, rule });
     }
-  });
+  }
   if (candidates.length === 0) return inert();
 
   candidates.sort(
