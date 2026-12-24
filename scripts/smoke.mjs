@@ -16,6 +16,12 @@
 // - the interface not following the browser's language (English pinned, French
 //   checked on a first visit and with the saved setting), or the language
 //   switch storing anything but the language.
+// - a lost text or rule not coming back with "Undo", a stale result still being
+//   offered for copy, suggestions, the example or template files breaking;
+// - documents not opening without a network once the page is loaded, or a
+//   failed load of the document code not being told and retried.
+// The checks are split in independent parts, run side by side, each with a
+// browser of its own: `node scripts/smoke.mjs desktop` runs only that one.
 // Screenshots land in .smoke/. Set CHROME to override the browser binary.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -24,6 +30,33 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { strFromU8, unzipSync } from "fflate";
 import { makeDocx } from "./fixtures.mjs";
+
+const PARTS = ["desktop", "document", "journeys", "phone", "french"];
+const part = process.argv[2];
+
+if (!part) {
+  const failed = await Promise.all(
+    PARTS.map(
+      (name) =>
+        new Promise((done) => {
+          const child = spawn(process.execPath, [import.meta.filename, name], { stdio: ["ignore", "pipe", "pipe"] });
+          let log = "";
+          for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (log += chunk));
+          child.on("exit", (code) => {
+            console.log(`${code === 0 ? "ok    " : "FAILED"} ${name}${code === 0 ? "" : `\n${log.trimEnd()}`}`);
+            done(code === 0 ? 0 : 1);
+          });
+        }),
+    ),
+  );
+  const count = failed.reduce((sum, one) => sum + one, 0);
+  console.log(count === 0 ? "Smoke test passed. Screenshots in .smoke/" : `${count} part(s) failed`);
+  process.exit(count === 0 ? 0 : 1);
+}
+if (!PARTS.includes(part)) {
+  console.error(`Unknown part "${part}": ${PARTS.join(", ")}`);
+  process.exit(2);
+}
 
 const ROOT = resolve(import.meta.dirname, "..");
 const OUT = join(ROOT, "out");
@@ -44,17 +77,26 @@ const TYPES = {
   ".png": "image/png",
 };
 
+/** Files the server pretends not to have, to see what the page makes of it. */
+let missing = null;
+
+/** The headers the host sends, its Content Security Policy included: the worker only obeys that one. */
+const HEADERS = Object.fromEntries(
+  JSON.parse(readFileSync(join(ROOT, "vercel.json"), "utf8")).headers[0].headers.map(({ key, value }) => [key, value]),
+);
+
 function serve() {
   const server = createServer((req, res) => {
     let path = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
     if (path.endsWith("/")) path += "index.html";
     let file = join(OUT, path);
+    if (missing?.test(path)) return res.writeHead(404).end();
     if (!file.startsWith(OUT)) return res.writeHead(403).end();
     // Next exports /page as page.html, sometimes next to a page/ directory of its own.
     const isFile = (f) => existsSync(f) && statSync(f).isFile();
     if (!isFile(file) && isFile(`${file}.html`)) file += ".html";
     if (!isFile(file)) return res.writeHead(404).end();
-    res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" });
+    res.writeHead(200, { ...HEADERS, "content-type": TYPES[extname(file)] ?? "application/octet-stream" });
     res.end(readFileSync(file));
   });
   return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(server)));
@@ -171,6 +213,8 @@ const base = `http://127.0.0.1:${server.address().port}/`;
 const { proc, profile, wsUrl } = await launch();
 const cdp = connect(wsUrl);
 const failures = [];
+/** Set while a check breaks something on purpose. */
+let expectingErrors = false;
 const external = [];
 const errors = [];
 const check = (ok, message) => {
@@ -183,15 +227,28 @@ try {
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   const page = (method, params) => cdp.send(method, params, sessionId);
   for (const domain of ["Page", "Network", "Runtime", "Log"]) await page(`${domain}.enable`);
+  // Documents are read by a worker: it is watched like the page itself.
+  const watched = new Set([sessionId]);
   cdp.on((msg) => {
-    if (msg.method !== "Network.requestWillBeSent" || msg.sessionId !== sessionId) return;
+    if (msg.method !== "Target.attachedToTarget" || msg.sessionId !== sessionId) return;
+    const worker = msg.params.sessionId;
+    watched.add(worker);
+    for (const method of ["Network.enable", "Runtime.enable", "Log.enable", "Runtime.runIfWaitingForDebugger"]) {
+      cdp.send(method, {}, worker).catch(() => {});
+    }
+  });
+  // A page that does not have the window's focus reports no selection.
+  await page("Emulation.setFocusEmulationEnabled", { enabled: true });
+  await page("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+  cdp.on((msg) => {
+    if (msg.method !== "Network.requestWillBeSent" || !watched.has(msg.sessionId)) return;
     const url = msg.params.request.url;
     // Only network schemes count: browser-internal ones (data:, blob:) never leave the machine.
     if (/^(https?|wss?):/.test(url) && !url.startsWith(base)) external.push(url);
   });
   // CSP violations, React errors and uncaught exceptions all land here.
   cdp.on((msg) => {
-    if (msg.sessionId !== sessionId) return;
+    if (!watched.has(msg.sessionId) || expectingErrors) return;
     if (msg.method === "Runtime.exceptionThrown") {
       const details = msg.params.exceptionDetails;
       errors.push(details.exception?.description ?? details.text);
@@ -295,6 +352,26 @@ try {
 
   mkdirSync(SHOTS, { recursive: true });
 
+  const until = async (expression, message, tries = 80) => {
+    for (let i = 0; i < tries; i++) {
+      if (await evaluate(expression)) return true;
+      await wait(50);
+    }
+    check(false, message);
+    return false;
+  };
+  const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click(), true`);
+  const text = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ""`);
+  const type = (selector, value, index = 0) =>
+    evaluate(`__set(document.querySelectorAll(${JSON.stringify(selector)})[${index}], ${JSON.stringify(value)}), true`);
+  const values = (field) => evaluate(`[...document.querySelectorAll('[data-field="${field}"]')].map((i) => i.value)`);
+  const setFiles = async (selector, files) => {
+    const { root } = await page("DOM.getDocument", { depth: 0 });
+    const { nodeId } = await page("DOM.querySelector", { nodeId: root.nodeId, selector });
+    await page("DOM.setFileInputFiles", { nodeId, files });
+  };
+
+  if (part === "desktop") {
   // Desktop.
   await viewport(1440, 900);
   await load(base);
@@ -392,6 +469,13 @@ try {
     return true;
   })()`);
 
+  }
+
+  if (part === "document") {
+  await viewport(1440, 900);
+  await load(base);
+  await type('[data-field="find"]', "Alice");
+  await type('[data-field="replace"]', "PERSON_2");
   // Document mode: a Word file is opened, cleaned, anonymized and downloaded.
   const fixtures = mkdtempSync(join(tmpdir(), "innomi-files-"));
   const downloads = mkdtempSync(join(tmpdir(), "innomi-downloads-"));
@@ -402,17 +486,15 @@ try {
     await evaluate(`document.getElementById("view-document").click(), true`);
     await wait(150);
     check(await evaluate(`__inView("#doc-apply")`), "document mode: Apply is off screen");
-    const { root } = await page("DOM.getDocument", { depth: 0 });
-    const { nodeId } = await page("DOM.querySelector", { nodeId: root.nodeId, selector: "#doc-input" });
-    await page("DOM.setFileInputFiles", { nodeId, files: [docxPath] });
-    await wait(800);
+    await setFiles("#doc-input", [docxPath]);
+    await until(`!!document.querySelector('[data-testid="doc-findings"]')`, "document mode: the file did not open");
     const findings = await evaluate(`document.querySelector('[data-testid="doc-findings"]')?.innerText ?? ""`);
     for (const want of ["1 picture", "1 comment", "2 tracked changes", "1 run of hidden text", "Jean Dupont"]) {
       check(findings.includes(want), `document mode: the report misses "${want}"`);
     }
     await evaluate(`document.querySelector('[data-option="removeImages"]').click(), true`);
     await evaluate(`document.getElementById("doc-apply").click(), true`);
-    await wait(800);
+    await until(`!!document.querySelector('[data-testid="doc-preview"]')`, "document mode: Apply gave no result");
     const preview = await evaluate(`document.querySelector('[data-testid="doc-preview"]')?.innerText ?? ""`);
     check(preview.includes("PERSON_2 Martin") && !/alice/i.test(preview), `document preview: ${preview.slice(0, 120)}`);
     const outName = await evaluate(`document.querySelector('[data-testid="doc-output-name"]').textContent`);
@@ -435,6 +517,13 @@ try {
       check(!all.includes("invisible"), "downloaded document still holds hidden text");
       check(!files["word/media/image1.png"], "downloaded document still holds its picture");
     }
+    // An option changed: the file no longer matches it, and must not be taken for it.
+    await click('[data-option="removeComments"]');
+    await wait(100);
+    check(await evaluate(`document.getElementById("doc-download").disabled`), "a stale document can still be downloaded");
+    await click("#doc-apply");
+    await until(`!document.getElementById("doc-download").disabled`, "applying again does not give the file back");
+
     const storedNow = await evaluate(`JSON.stringify(localStorage)`);
     check(!storedNow.includes("Salaire") && !storedNow.includes("Martin"), "the document's text reached localStorage");
     await viewport(390, 844);
@@ -450,6 +539,155 @@ try {
     rmSync(downloads, { recursive: true, force: true });
   }
 
+  // Once the page is loaded, documents need no network, and the last file asked for wins.
+  const offline = mkdtempSync(join(tmpdir(), "innomi-files-"));
+  try {
+    const [first, second] = ["premier.docx", "second.docx"].map((name) => join(offline, name));
+    for (const file of [first, second]) writeFileSync(file, makeDocx());
+    await evaluate("localStorage.clear()");
+    await load(base);
+    await wait(1500);
+    const cut = (off) =>
+      page("Network.emulateNetworkConditions", { offline: off, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await cut(true);
+    await click("#view-document");
+    await wait(100);
+    await setFiles("#doc-input", [first]);
+    await setFiles("#doc-input", [second]);
+    await until(`!!document.querySelector('[data-testid="doc-name"]')`, "documents do not open without a network");
+    await wait(300);
+    check((await text('[data-testid="doc-name"]')) === "second.docx", "the last file opened is not the one shown");
+    await cut(false);
+
+    // The document code cannot be loaded: say so, then try again.
+    expectingErrors = true;
+    missing = /worker/;
+    await page("Network.setCacheDisabled", { cacheDisabled: true });
+    await load(base);
+    await click("#view-document");
+    await wait(100);
+    await setFiles("#doc-input", [first]);
+    await until(`/could not be loaded/.test(document.querySelector('[data-testid="doc-status"]').innerText)`, "a failed load is not told");
+    missing = null;
+    await setFiles("#doc-input", [first]);
+    await until(`!!document.querySelector('[data-testid="doc-name"]')`, "a failed load cannot be tried again");
+    expectingErrors = false;
+  } finally {
+    rmSync(offline, { recursive: true, force: true });
+  }
+  }
+
+  if (part === "journeys") {
+  await viewport(1440, 900);
+  await load(base);
+  // The example shows the whole idea, suggestions included.
+  await click("#example");
+  await wait(200);
+  const shown = await text('[data-testid="output"]');
+  check(shown.includes("[ANON_1] ([EMAIL_1]"), `the example gives "${shown.slice(0, 80)}"`);
+  const missed = await text('[data-testid="suggestions"]');
+  check(missed.includes("+44 20 7946 0958") && missed.includes("Ashworth"), `suggestions: "${missed}"`);
+  await screenshot("desktop-example.png");
+  await evaluate(`[...document.querySelectorAll('[data-testid="suggestions"] button')].find((b) => b.textContent === "Add all").click(), true`);
+  await wait(100);
+  check((await values("replace")).includes("[TEL_1]"), "adding the suggestions did not number the phone");
+  check(await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === "Copy").disabled`), "a stale result can still be copied");
+  await click("#apply");
+  await wait(150);
+  const covered = await text('[data-testid="output"]');
+  check(!/Ashworth|7946/.test(covered), "the suggested rules did not apply");
+  check((await text('[data-testid="suggestions"]')) === "", "suggestions stay once covered");
+
+  // Select, then hide.
+  await evaluate(`(() => {
+    const t = document.getElementById("input");
+    t.focus();
+    const at = t.value.indexOf("3 March");
+    t.setSelectionRange(at, at + 7);
+    return true;
+  })()`);
+  await wait(100);
+  await click("#make-rule");
+  await wait(100);
+  check((await values("find")).includes("3 March"), "the selection did not become a rule");
+  await click("#undo");
+  await wait(100);
+  check(!(await values("find")).includes("3 March"), "undo left the rule made from the selection");
+
+  // What is lost by mistake comes back.
+  const rulesBefore = JSON.stringify(await values("find"));
+  await click("[data-remove]");
+  await wait(100);
+  check(
+    await evaluate(`document.activeElement?.dataset.field === "find"`),
+    "deleting a rule loses the keyboard focus",
+  );
+  await click("#undo");
+  await wait(100);
+  check(JSON.stringify(await values("find")) === rulesBefore, "undo did not bring the deleted rule back");
+  await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === "Clear all").click(), true`);
+  await wait(100);
+  check((await values("find")).join("") === "", "Clear all left rules");
+  await click("#undo");
+  await wait(100);
+  check(JSON.stringify(await values("find")) === rulesBefore, "undo did not bring the rules back");
+  const typed = await evaluate(`document.getElementById("input").value`);
+  await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === "Clear").click(), true`);
+  await wait(100);
+  check((await evaluate(`document.getElementById("input").value`)) === "", "Clear left the text");
+  await click("#undo");
+  await wait(100);
+  check((await evaluate(`document.getElementById("input").value`)) === typed, "undo did not bring the text back");
+
+  // An AI's reply: markers it rewrote are understood, those it invented are pointed at.
+  await click("#direction-restore");
+  await wait(100);
+  await type("#input", "Dear **\\[ANON\\_1\\]**, see [anon_1] and [ANON_9].");
+  await click("#apply");
+  await wait(150);
+  const reply = await text('[data-testid="output"]');
+  check(reply === "Dear **Megan Ashworth**, see Megan Ashworth and [ANON_9].", `a rewritten marker gave "${reply}"`);
+  check((await text('[data-testid="unknown-markers"]')).includes("[ANON_9]"), "an unknown marker is not pointed at");
+  await click("#direction-anonymize");
+  await wait(100);
+
+  // Templates go to a file and back, next to the ones already there.
+  const folder = mkdtempSync(join(tmpdir(), "innomi-downloads-"));
+  try {
+    await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: folder });
+    await type('[aria-label="Template name"]', "Journey");
+    await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === "Save").click(), true`);
+    await wait(100);
+    await evaluate("window.confirm = () => true");
+    await click("#export-templates");
+    const exported = join(folder, "innomi-templates.json");
+    for (let i = 0; i < 50 && !existsSync(exported); i++) await wait(100);
+    check(existsSync(exported), "the templates were not exported");
+    if (existsSync(exported)) {
+      await setFiles("#import-input", [exported]);
+      await until(`document.querySelector("#templates select").options.length === 3`, "the templates were not imported");
+      const names = await evaluate(`[...document.querySelector("#templates select").options].map((o) => o.textContent)`);
+      check(names.some((name) => name.startsWith("Journey (2)")), `imported templates: ${JSON.stringify(names)}`);
+      await click("#undo");
+      await until(`document.querySelector("#templates select").options.length === 2`, "undo did not take the import back");
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+  const keptKeys = await evaluate("Object.keys(localStorage)");
+  check(JSON.stringify(keptKeys) === JSON.stringify([STORAGE_KEY]), `the journeys wrote ${JSON.stringify(keptKeys)}`);
+  check(!(await evaluate(`localStorage.getItem(${JSON.stringify(STORAGE_KEY)})`)).includes("disputes"), "the text reached localStorage");
+
+  // Live preview keeps up with the typing, highlights included.
+  await click("#live");
+  await type("#input", "Megan Ashworth, again");
+  await wait(150);
+  check((await text('[data-testid="output"]')) === "[ANON_1], again", "live preview does not follow the text");
+  check((await evaluate(`document.querySelectorAll('[data-testid="backdrop"] mark').length`)) === 1, "live preview loses its highlight");
+  }
+
+  if (part === "phone") {
+  await viewport(1440, 900);
   // Legal notice.
   // French first (saved setting), then English from cleared storage: the
   // English-pinned browser alone decides.
@@ -468,6 +706,7 @@ try {
     "Vercel Inc.",
     "contact.azlobaki@pm.me",
     "Relisez toujours le résultat",
+    "ne remplace rien sans votre accord",
     STORAGE_KEY,
     "https://github.com/azlobaki/innomi",
   ]) {
@@ -485,6 +724,7 @@ try {
     "Vercel Inc.",
     "contact.azlobaki@pm.me",
     "the French text is the legally binding one",
+    "replaces nothing without your say",
     "innomi.settings.v1",
   ]) {
     check(legal.includes(want), `legal notice (en) misses "${want}"`);
@@ -498,6 +738,10 @@ try {
   await fillUp("390 px");
   const listHeight = await evaluate(`document.querySelector('[data-field="find"]').closest("ul").getBoundingClientRect().height`);
   check(listHeight <= 844 * 0.45 + 1, `390 px: the rule list is ${Math.round(listHeight)} px tall`);
+  // The result is further down the page: applying brings it into view.
+  await wait(700);
+  const resultTop = await evaluate(`document.getElementById("output-panel").getBoundingClientRect().top`);
+  check(resultTop >= 0 && resultTop < 422, `390 px: after Apply the result starts at ${Math.round(resultTop)} px`);
   await evaluate(`document.getElementById("input").scrollIntoView(), true`);
   await wait(100);
   await checkLayout("390 px, at the text", { fitsWindow: false });
@@ -508,6 +752,18 @@ try {
   await load(`${base}mentions-legales`);
   check((await evaluate("__overflow()")).x <= 0, "390 px, legal notice: horizontal scrolling");
 
+  // Templates are folded away on a phone, and one tap away.
+  await load(base);
+  await screenshot("phone-empty.png");
+  check(await evaluate(`__inView('[data-testid="first-steps"] li')`), "390 px: the first steps are off screen");
+  check(!(await evaluate(`__inView("#templates select")`)), "390 px: the templates are not folded");
+  await click('[aria-controls="templates"]');
+  await wait(100);
+  check(await evaluate(`__inView("#templates select")`), "390 px: the templates do not unfold");
+  }
+
+  if (part === "french") {
+  await viewport(390, 844);
   // French: a first visit from a French browser follows it and stores nothing.
   await pinLanguage("fr-FR", "fr-FR,fr");
   await load(base);
@@ -551,6 +807,7 @@ try {
   await checkLayout("390 px, French, at the text", { fitsWindow: false });
   await screenshot("phone-fr.png");
   await evaluate("localStorage.clear()");
+  }
 } finally {
   cdp.close();
   // Chromium keeps writing its profile until it has exited.
@@ -567,4 +824,4 @@ if (failures.length > 0) {
   console.error(failures.join("\n"));
   process.exit(1);
 }
-console.log("Smoke test passed. Screenshots in .smoke/");
+console.log(`${part}: passed`);
